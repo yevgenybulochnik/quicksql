@@ -15,6 +15,7 @@ dependencies = [
     "polars>=1.0",
     "typer>=0.12",
     "watchfiles>=0.24",
+    "tzdata>=2024.1",  # duckdb reads TIMESTAMPTZ through zoneinfo; Windows and slim images have no zones
     # statement splitting (core, dialect aware); usage attribution is pinned on 30.12. Capped:
     # from 30.16 qualify() reads unqualified columns differently without a schema, and from
     # 30.25 it raises, which tests/test_sqlscan.py catches

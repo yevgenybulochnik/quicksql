@@ -1433,6 +1433,7 @@ dependencies = [
     { name = "pyyaml" },
     { name = "sqlglot" },
     { name = "typer" },
+    { name = "tzdata" },
     { name = "watchfiles" },
 ]
 
@@ -1479,6 +1480,7 @@ requires-dist = [
     { name = "sqlglot", specifier = ">=30.12,<30.16" },
     { name = "textual", marker = "extra == 'tui'", specifier = ">=0.80" },
     { name = "typer", specifier = ">=0.12" },
+    { name = "tzdata", specifier = ">=2024.1" },
     { name = "visidata", marker = "extra == 'visidata'", specifier = ">=3" },
     { name = "watchfiles", specifier = ">=0.24" },
 ]
