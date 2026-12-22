@@ -41,7 +41,7 @@ def test_parquet_sink_lands_hugeint_as_decimal_not_double(conn, tmp_path) -> Non
     sink = SINKS.get("parquet")({}, tmp_path)
     rows, target = sink.write(_cell("sums"), "hv", conn)
     assert rows == 1
-    kind, value = conn.sql(f"SELECT typeof(h), h FROM read_parquet('{target}')").fetchone()
+    [(kind, value)] = conn.sql(f"SELECT typeof(h), h FROM read_parquet('{target}')").fetchall()
     assert kind == "DECIMAL(38,0)"
     assert int(value) == 123456789012345678901234567890
 
@@ -76,7 +76,7 @@ def test_duckdb_sink_writes_table_readable_via_ref_expr(conn, tmp_path) -> None:
     rows, target = sink.write(_cell("landed"), "v", conn)
     assert rows == 2
     assert target.endswith("::main.landed")
-    assert conn.sql(f"SELECT count(*) FROM {sink.ref_expr('landed')}").fetchone() == (2,)
+    assert conn.sql(f"SELECT count(*) FROM {sink.ref_expr('landed')}").fetchall() == [(2,)]
     assert (tmp_path / "wh.db").exists()
 
 
@@ -88,7 +88,7 @@ def test_duckdb_sink_append_mode_accumulates_and_reports_the_rows_it_inserted(
     sink.write(_cell("acc"), "v", conn)
     rows, _ = sink.write(_cell("acc"), "v", conn)
     assert rows == 2  # this run's rows, not the table's total
-    assert conn.sql(f"SELECT count(*) FROM {sink.ref_expr('acc')}").fetchone() == (4,)
+    assert conn.sql(f"SELECT count(*) FROM {sink.ref_expr('acc')}").fetchall() == [(4,)]
 
 
 def test_duckdb_sink_custom_schema(conn, tmp_path) -> None:

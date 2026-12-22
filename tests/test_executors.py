@@ -229,7 +229,7 @@ def test_duckdb_effect_only_runs_all_statements_lands_nothing(ctx) -> None:
     )
     view = execute_cell(cell, ctx)
     assert view == ""  # effect-only: nothing to land
-    assert ctx.conn.sql("SELECT count(*) FROM t").fetchone() == (2,)
+    assert ctx.conn.sql("SELECT count(*) FROM t").fetchall() == [(2,)]
 
 
 def test_bigquery_same_context_cells_share_a_session(tmp_path, monkeypatch) -> None:
@@ -343,7 +343,7 @@ def test_bigquery_executor_with_fake_client(ctx, monkeypatch) -> None:
     monkeypatch.setattr(BigQueryExecutor, "make_client", lambda self, spec: FakeClient())
     cell = _cell("bq", "SELECT * FROM events", {"input": {"bigquery": {"project": "p"}}})
     view = execute_cell(cell, ctx)
-    assert ctx.conn.sql(f'SELECT count(*) FROM "{view}"').fetchone() == (2,)
+    assert ctx.conn.sql(f'SELECT count(*) FROM "{view}"').fetchall() == [(2,)]
 
 
 def test_bigquery_emulator_endpoint_disables_retries(tmp_path, monkeypatch) -> None:

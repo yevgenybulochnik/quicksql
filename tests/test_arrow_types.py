@@ -34,7 +34,7 @@ def test_small_decimal256_downcasts_to_decimal128(ctx) -> None:
     register_frame(ctx, "v", table)
     ((value,),) = ctx.conn.sql('SELECT amount FROM "v"').fetchall()
     assert value == decimal.Decimal("12.3456")
-    assert ctx.conn.sql('SELECT typeof(amount) FROM "v"').fetchone()[0] == "DECIMAL(20,4)"
+    assert ctx.conn.sql('SELECT typeof(amount) FROM "v"').fetchall()[0][0] == "DECIMAL(20,4)"
     assert ctx.log == []  # lossless downcast is silent
 
 
@@ -45,7 +45,7 @@ def test_wide_decimal256_casts_to_string_and_logs(ctx) -> None:
     register_frame(ctx, "v", table)
     ((value,),) = ctx.conn.sql('SELECT big FROM "v"').fetchall()
     assert decimal.Decimal(value) == decimal.Decimal("123.45")  # lossless text
-    assert ctx.conn.sql('SELECT typeof(big) FROM "v"').fetchone()[0] == "VARCHAR"
+    assert ctx.conn.sql('SELECT typeof(big) FROM "v"').fetchall()[0][0] == "VARCHAR"
     assert any("big" in line and "decimal256" in line for line in ctx.log)
 
 
