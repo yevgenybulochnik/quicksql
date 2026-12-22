@@ -1,7 +1,8 @@
 import duckdb
+import pytest
 
 from quicksql.bootstrap import compile_text
-from quicksql.conduit import landed_relation, read_landed
+from quicksql.conduit import ConduitSession, landed_relation, read_landed
 from quicksql.runner import run_project
 
 
@@ -38,3 +39,17 @@ def test_a_database_output_reads_only_where_its_database_is_attached(
     assert run_project(project)[0].ok
     # a fresh connection hasn't ATTACHed the sink's file, and read_landed never does
     assert read_landed(duckdb.connect(), landed_relation(project, "a"), limit=5) is None
+
+
+def test_a_select_run_for_effect_leaves_the_connection_free() -> None:
+    """duckdb 2 refuses other work on a connection with a partly read result,
+    so a setup SELECT mustn't leave one for the next preview or register."""
+    conn = duckdb.connect()
+    ConduitSession(conn).execute("SELECT * FROM range(100000)")
+    assert conn.sql("SELECT 1").fetchall() == [(1,)]
+
+
+def test_a_select_run_for_effect_runs_to_its_last_row() -> None:
+    sql = "SELECT CASE WHEN range = 99999 THEN error('late') END FROM range(100000)"
+    with pytest.raises(duckdb.Error, match="late"):
+        ConduitSession(duckdb.connect()).execute(sql)
