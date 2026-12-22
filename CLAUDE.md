@@ -161,7 +161,8 @@ first `@cell`) inherited by every cell.
   `$QSQL_HOME/usage/curation.yaml` pins, hides and annotates; `--table PATTERN` looks
   tables up by name (`usage.named`), before `--top` cuts. The attribution tests in
   `tests/test_sqlscan.py` pin sqlglot 30.12 behaviours: a sqlglot bump that shifts one
-  fails there.
+  fails there. `pyproject.toml` caps sqlglot below 30.16, the first that does; from 30.25
+  `qualify` raises on an unqualified column it has no schema for.
 
 ## Commands
 

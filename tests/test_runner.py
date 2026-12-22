@@ -900,7 +900,7 @@ def test_duckdb_error_context_quotes_the_cells_sql_not_its_wrapper(tmp_path, not
     result = compile_text(notebook, root=tmp_path).run()[0]
     assert "CREATE" not in result.error
     assert result.error.endswith(
-        "\nLINE 1: SELECT nope FROM range(1)\n" + " " * len("LINE 1: SELECT ") + "^"
+        "\nLINE 1: SELECT nope FROM range(1)\n" + " " * len("LINE 1: SELECT ") + "^^^^"
     )
 
 
@@ -918,7 +918,7 @@ def test_a_failed_cells_stale_temp_is_dropped(tmp_path) -> None:
         [result] = run_project(broken, select=["a"], closure=False, session=session)
         assert not result.ok
         temps = "SELECT count(*) FROM duckdb_tables() WHERE temporary AND table_name = 'a'"
-        assert session.conn.sql(temps).fetchone() == (0,)
+        assert session.conn.sql(temps).fetchall() == [(0,)]
     finally:
         session.close()
 
@@ -955,7 +955,7 @@ def test_a_runtime_error_landing_a_duckdb_cell_names_and_quotes_its_statement(tm
     )
     assert "COPY" not in result.error
     assert result.error.endswith(
-        "\nLINE 1: SELECT c::INT AS n FROM s\n" + " " * len("LINE 1: SELECT c") + "^"
+        "\nLINE 1: SELECT c::INT AS n FROM s\n" + " " * len("LINE 1: SELECT c") + "^^^^^"
     )
 
 

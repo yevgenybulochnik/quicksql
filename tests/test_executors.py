@@ -8,6 +8,7 @@ import pytest
 from quicksql import config
 from quicksql.bootstrap import builtin_registries
 from quicksql.errors import ExecutorError
+from quicksql.executors.base import unwrap_error_context
 from quicksql.executors.bigquery_exec import BigQueryExecutor, BigQuerySession
 from quicksql.executors.postgres_exec import PostgresExecutor
 from quicksql.models import RenderedCell, RunContext
@@ -50,6 +51,15 @@ def test_split_statements_preserves_original_text_verbatim() -> None:
     # slicing the original text must return it byte-for-byte.
     sql = "SELECT list_transform(xs, x -> x+1) AS ys"
     assert split_statements(sql, "duckdb") == [sql]
+
+
+@pytest.mark.parametrize("caret", ["^", "^^^^"], ids=["one-caret", "token-underlined"])
+def test_an_error_quote_loses_the_wrapper_under_any_caret(caret) -> None:
+    """Postgres points at a token with one caret; DuckDB 2 underlines all of it."""
+    wrapper = "CREATE TEMP TABLE x AS "
+    at = " " * len("LINE 1: SELECT ")
+    wrapped = f"no nope\n\nLINE 1: {wrapper}SELECT nope\n{' ' * len(wrapper)}{at}{caret}"
+    assert unwrap_error_context(wrapped, wrapper) == f"no nope\n\nLINE 1: SELECT nope\n{at}{caret}"
 
 
 def test_split_statements_ignores_semicolons_in_strings_and_comments() -> None:
@@ -229,7 +239,7 @@ def test_duckdb_effect_only_runs_all_statements_lands_nothing(ctx) -> None:
     )
     view = execute_cell(cell, ctx)
     assert view == ""  # effect-only: nothing to land
-    assert ctx.conn.sql("SELECT count(*) FROM t").fetchone() == (2,)
+    assert ctx.conn.sql("SELECT count(*) FROM t").fetchall() == [(2,)]
 
 
 def test_bigquery_same_context_cells_share_a_session(tmp_path, monkeypatch) -> None:
@@ -343,7 +353,7 @@ def test_bigquery_executor_with_fake_client(ctx, monkeypatch) -> None:
     monkeypatch.setattr(BigQueryExecutor, "make_client", lambda self, spec: FakeClient())
     cell = _cell("bq", "SELECT * FROM events", {"input": {"bigquery": {"project": "p"}}})
     view = execute_cell(cell, ctx)
-    assert ctx.conn.sql(f'SELECT count(*) FROM "{view}"').fetchone() == (2,)
+    assert ctx.conn.sql(f'SELECT count(*) FROM "{view}"').fetchall() == [(2,)]
 
 
 def test_bigquery_emulator_endpoint_disables_retries(tmp_path, monkeypatch) -> None:
@@ -363,7 +373,7 @@ def test_bigquery_emulator_endpoint_disables_retries(tmp_path, monkeypatch) -> N
         def result(self):
             return self
 
-        def to_arrow(self):
+        def to_arrow(self, **kwargs):
             return pl.DataFrame({"x": [1]})
 
     class FakeClient:
@@ -386,6 +396,81 @@ def test_bigquery_emulator_endpoint_disables_retries(tmp_path, monkeypatch) -> N
         "retry" in k and k["retry"] is None and "job_retry" in k and k["job_retry"] is None
         for k in captured
     ), captured
+
+
+def _bigquery_fetches(monkeypatch, refuse: Exception | None = None) -> list[dict]:
+    """Fake BigQuery jobs; returns the keywords of every ``to_arrow``. With
+    ``refuse``, one that may use the Storage Read API raises it."""
+    fetches: list[dict] = []
+
+    class FakeJob:
+        session_info = None
+
+        def result(self):
+            return self
+
+        def to_arrow(self, **kwargs):
+            fetches.append(kwargs)
+            if refuse is not None and kwargs.get("create_bqstorage_client", True):
+                raise refuse
+            return pl.DataFrame({"x": [1]})
+
+    class FakeClient:
+        def query(self, sql, job_config=None, **kwargs):
+            return FakeJob()
+
+    monkeypatch.setattr(BigQueryExecutor, "make_client", lambda self, spec: FakeClient())
+    monkeypatch.setattr(BigQuerySession, "_job_config", lambda self: None)
+    return fetches
+
+
+BQ_REST = {"create_bqstorage_client": False}
+BQ_TWO_CELLS = "-- @cell a\nSELECT 1 AS x;\n-- @cell b\nSELECT 2 AS x;"
+
+
+def test_bigquery_reads_an_emulator_over_rest(tmp_path, monkeypatch) -> None:
+    """The Storage Read API is a second endpoint, which an emulator's ``endpoint``
+    doesn't name: left on, a fetch goes to Google's. Real BigQuery uses it."""
+    from quicksql.bootstrap import compile_text
+
+    fetches = _bigquery_fetches(monkeypatch)
+    header = "/*@ input: { bigquery: { project: p%s } } */\n"
+    for endpoint, expected in ((", endpoint: http://localhost:9050", BQ_REST), ("", {})):
+        fetches.clear()
+        project = compile_text(header % endpoint + BQ_TWO_CELLS, root=tmp_path)
+        assert all(r.ok for r in project.run())
+        assert fetches == [expected, expected]
+
+
+def test_bigquery_falls_back_to_rest_when_read_sessions_are_refused(tmp_path, monkeypatch) -> None:
+    """An account that may query needn't be allowed ``bigquery.readsessions.create``
+    (the Job User role isn't): its results come over REST, and the run says so once."""
+    from quicksql.bootstrap import compile_text
+    from quicksql.runner import run_project
+
+    refused = RuntimeError("403 the user does not have 'bigquery.readsessions.create' permission")
+    refused.code = 403
+    fetches = _bigquery_fetches(monkeypatch, refused)
+    project = compile_text(
+        "/*@ input: { bigquery: { project: p } } */\n" + BQ_TWO_CELLS, root=tmp_path
+    )
+    notes: list[str] = []
+    results = run_project(project, on_event=lambda e: notes.append(e.detail))
+    assert all(r.ok for r in results), [r.error for r in results]
+    assert fetches == [{}, BQ_REST, BQ_REST]  # refused once, not once per cell
+    assert sum("bigquery.readsessions.create" in n for n in notes) == 1
+
+
+def test_bigquery_error_that_is_no_refusal_is_not_retried(tmp_path, monkeypatch) -> None:
+    from quicksql.bootstrap import compile_text
+
+    fetches = _bigquery_fetches(monkeypatch, RuntimeError("400 Syntax error"))
+    project = compile_text(
+        "/*@ input: { bigquery: { project: p } } */\n-- @cell a\nSELECT 1 AS x;", root=tmp_path
+    )
+    [result] = project.run()
+    assert not result.ok and "Syntax error" in result.error
+    assert fetches == [{}]
 
 
 def test_bigquery_make_client_honors_emulator_endpoint() -> None:

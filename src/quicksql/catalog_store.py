@@ -82,7 +82,7 @@ class CatalogStore:
         try:
             head, _, body = data.partition(b"\n")
             saved_at = self._loaded_at(head)
-            frame = pl.read_ipc(io.BytesIO(body), memory_map=False)
+            frame = pl.read_ipc(io.BytesIO(body))
         except Exception:
             self._unlink(path)
             return None

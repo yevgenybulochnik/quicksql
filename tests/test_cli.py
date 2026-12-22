@@ -75,7 +75,7 @@ def test_run_failure_prints_the_engine_message_and_its_context(tmp_path) -> None
     context = lines[lines.index(fail) + 1 :]
     sql_line = next(line for line in context if "LINE 1:" in line)
     caret = context[context.index(sql_line) + 1]
-    assert caret.strip() == "^"
+    assert caret.strip() == "^" * len("nope")
     assert caret.index("^") == sql_line.index("nope")
 
 

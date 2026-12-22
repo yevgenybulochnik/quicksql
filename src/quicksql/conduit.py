@@ -124,6 +124,8 @@ class ConduitSession(EngineSession):
 
     def execute(self, sql: str, *, scoped: bool = True) -> None:
         self.conn.execute(sql)
+        # to its last row: a SELECT left part read blocks the connection
+        self.conn.complete()
 
     def extract(self, sql: str, view: str, ctx: RunContext, *, scoped: bool = True) -> str:
         self._wrapped(f'CREATE OR REPLACE TEMP VIEW "{view}" AS ', sql)

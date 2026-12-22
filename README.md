@@ -271,7 +271,7 @@ executes the notebook's SQL, CLI commands still import a `quicksqlrc.py` next to
 | `duckdb` | Default. The cross-context conduit; the only engine that can serve cross-context `ref()`/`source()`/`@extensions`. Its database is the header's `input: { duckdb: path.db }` (in memory without one); a cell naming a different one is a compile error, since every duckdb cell runs on the conduit. |
 | `sqlite` | `input: { sqlite: path.db }`. Same-file cells share one connection so in-engine `ref()` works. |
 | `postgres` | `input: { postgres: { dsn: "$PG_DSN" } }`. Needs the `postgres` extra; same-DSN cells share a session. |
-| `bigquery` | `input: { bigquery: { project: ..., endpoint: ... } }` (or just `{ bigquery: project }`). Needs the `bigquery` extra; `endpoint` targets an emulator. Same-project cells share one client; an expired session is reopened and the cell retried once. |
+| `bigquery` | `input: { bigquery: { project: ..., endpoint: ... } }` (or just `{ bigquery: project }`). Needs the `bigquery` extra; `endpoint` targets an emulator. Large results come through the Storage Read API when the account has `bigquery.readsessions.create`, else over REST (slower). Same-project cells share one client; an expired session is reopened and the cell retried once. |
 
 **Sinks** (where a cell lands, and how it's read back):
 
@@ -460,7 +460,7 @@ LSP client) and a self-contained Neovim setup (`editors/nvim/qsql.lua`).
 ## Optional extras
 
 ```console
-$ uv sync --extra bigquery      # BigQuery engine (google-cloud-bigquery + pyarrow)
+$ uv sync --extra bigquery      # BigQuery engine (google-cloud-bigquery + its Storage Read API client, pyarrow)
 $ uv sync --extra postgres      # Postgres engine (psycopg)
 $ uv sync --extra tui           # the TUI (textual); the dev group has it already
 $ uv sync --extra visidata      # the TUI's V deep-dive into real VisiData
