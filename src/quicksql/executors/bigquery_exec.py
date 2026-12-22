@@ -1,6 +1,7 @@
 """BigQuery executor: extracts to Arrow, which DuckDB registers and lands anywhere.
 
-Needs the ``bigquery`` extra (google-cloud-bigquery, pyarrow).
+Needs the ``bigquery`` extra (google-cloud-bigquery with its Storage Read API
+client, pyarrow).
 """
 
 from __future__ import annotations
@@ -48,11 +49,15 @@ def bq_field_paths(fields: Iterable[Any]) -> Any:
 class BigQuerySession(EngineSession):
     """One client per context. The BigQuery session that holds temp tables
     opens with the first scoped statement; unscoped ones run as plain jobs.
-    Sessions expire server-side, so close() has nothing to release."""
+    Sessions expire server-side, so close() has nothing to release.
 
-    def __init__(self, client: Any, query_opts: dict[str, Any]) -> None:
+    A large result comes through the Storage Read API, much faster than REST,
+    while ``read_api`` says the account and the endpoint have it."""
+
+    def __init__(self, client: Any, query_opts: dict[str, Any], read_api: bool = True) -> None:
         self.client = client
         self.query_opts = query_opts
+        self.read_api = read_api
         self.session_id: str | None = None
 
     def execute(self, sql: str, *, scoped: bool = True) -> None:
@@ -62,9 +67,29 @@ class BigQuerySession(EngineSession):
             self.client.query(sql, **self.query_opts).result()
 
     def fetch(self, sql: str, *, scoped: bool = True) -> Any:
-        if scoped:
-            return self._query(sql).to_arrow()
-        return self.client.query(sql, **self.query_opts).to_arrow()
+        job = self._query(sql) if scoped else self.client.query(sql, **self.query_opts)
+        if self.read_api:
+            try:
+                return job.to_arrow()
+            except Exception as exc:
+                if getattr(exc, "code", None) != 403:
+                    raise
+        # an account that may query may still be refused a read session. If it
+        # was the query that was refused, asking its job again says so again
+        table = job.to_arrow(create_bqstorage_client=False)
+        self.read_api = False
+        return table
+
+    def extract(self, sql: str, view: str, ctx: RunContext, *, scoped: bool = True) -> str:
+        had_read_api = self.read_api
+        name = super().extract(sql, view, ctx, scoped=scoped)
+        if had_read_api and not self.read_api:
+            ctx.log.append(
+                "bigquery: reading results over REST, slower on large ones: the Storage Read "
+                "API refused (it needs bigquery.readsessions.create, e.g. the BigQuery Read "
+                "Session User role)"
+            )
+        return name
 
     def materialize(self, name: str, sql: str) -> str:
         # the body goes in bare: wrapped in parens, a trailing line comment
@@ -156,7 +181,10 @@ class BigQueryExecutor(Executor):
 
     def open_session(self, config: Any, ctx: RunContext) -> EngineSession:
         spec = self.input_spec(config)
-        return BigQuerySession(self.make_client(spec), self._query_opts(spec))
+        # the Storage Read API is an endpoint of its own, which an emulator's
+        # doesn't name: with it on, a fetch would go to Google's
+        read_api = not spec.get("endpoint")
+        return BigQuerySession(self.make_client(spec), self._query_opts(spec), read_api)
 
     def catalog(self, config: Any, root: Path) -> CatalogNode:
         return self.context_node(self.input_spec(config))
