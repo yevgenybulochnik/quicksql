@@ -74,7 +74,8 @@ def split_statements(sql: str, dialect: str) -> list[str]:
 
 def unwrap_error_context(message: str, prefix: str) -> str:
     """Postgres and DuckDB quote a statement's first line under its error
-    (``LINE 1: <sql>``, a caret beneath). For a cell's SQL that quicksql
+    (``LINE 1: <sql>``, a caret beneath; DuckDB 2 underlines the whole token
+    with several). For a cell's SQL that quicksql
     wrapped (``CREATE TEMP TABLE x AS <sql>``), cut ``prefix`` from that line and
     move the caret with it, so the quote is the cell's own SQL. A line the
     engine already trimmed (``LINE 1: ...``) has lost the prefix; it's kept."""
@@ -83,7 +84,7 @@ def unwrap_error_context(message: str, prefix: str) -> str:
     for i, (line, caret) in enumerate(zip(lines, lines[1:])):
         if (
             line.startswith(lead + prefix)
-            and caret.strip() == "^"
+            and set(caret.strip()) == {"^"}
             and caret.index("^") >= len(lead) + len(prefix)
         ):
             lines[i] = lead + line[len(lead) + len(prefix) :]
