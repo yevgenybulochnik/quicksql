@@ -900,7 +900,7 @@ def test_duckdb_error_context_quotes_the_cells_sql_not_its_wrapper(tmp_path, not
     result = compile_text(notebook, root=tmp_path).run()[0]
     assert "CREATE" not in result.error
     assert result.error.endswith(
-        "\nLINE 1: SELECT nope FROM range(1)\n" + " " * len("LINE 1: SELECT ") + "^"
+        "\nLINE 1: SELECT nope FROM range(1)\n" + " " * len("LINE 1: SELECT ") + "^^^^"
     )
 
 
@@ -955,7 +955,7 @@ def test_a_runtime_error_landing_a_duckdb_cell_names_and_quotes_its_statement(tm
     )
     assert "COPY" not in result.error
     assert result.error.endswith(
-        "\nLINE 1: SELECT c::INT AS n FROM s\n" + " " * len("LINE 1: SELECT c") + "^"
+        "\nLINE 1: SELECT c::INT AS n FROM s\n" + " " * len("LINE 1: SELECT c") + "^^^^^"
     )
 
 
