@@ -8,6 +8,7 @@ import pytest
 from quicksql import config
 from quicksql.bootstrap import builtin_registries
 from quicksql.errors import ExecutorError
+from quicksql.executors.base import unwrap_error_context
 from quicksql.executors.bigquery_exec import BigQueryExecutor, BigQuerySession
 from quicksql.executors.postgres_exec import PostgresExecutor
 from quicksql.models import RenderedCell, RunContext
@@ -50,6 +51,15 @@ def test_split_statements_preserves_original_text_verbatim() -> None:
     # slicing the original text must return it byte-for-byte.
     sql = "SELECT list_transform(xs, x -> x+1) AS ys"
     assert split_statements(sql, "duckdb") == [sql]
+
+
+@pytest.mark.parametrize("caret", ["^", "^^^^"], ids=["one-caret", "token-underlined"])
+def test_an_error_quote_loses_the_wrapper_under_any_caret(caret) -> None:
+    """Postgres points at a token with one caret; DuckDB 2 underlines all of it."""
+    wrapper = "CREATE TEMP TABLE x AS "
+    at = " " * len("LINE 1: SELECT ")
+    wrapped = f"no nope\n\nLINE 1: {wrapper}SELECT nope\n{' ' * len(wrapper)}{at}{caret}"
+    assert unwrap_error_context(wrapped, wrapper) == f"no nope\n\nLINE 1: SELECT nope\n{at}{caret}"
 
 
 def test_split_statements_ignores_semicolons_in_strings_and_comments() -> None:
