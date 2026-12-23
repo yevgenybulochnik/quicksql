@@ -91,6 +91,26 @@ def test_run_waits_for_its_results(live) -> None:
     assert doc["status"] == "ok" and [c["cell"] for c in doc["cells"]] == ["a", "b"]
 
 
+def test_run_fresh_reaches_the_tui_and_the_document_names_what_was_left_out(live) -> None:
+    def finish_when_started() -> None:
+        for _ in range(200):
+            if live.driver.started:
+                break
+            threading.Event().wait(0.02)
+        run = live.host.latest_run
+        live.on_loop(lambda: live.host.run_event(
+            run, RunEvent("run_started", cells=("b",), up_to_date=("a",))
+        ))
+        live.on_loop(lambda: live.host.run_ended(run, [ok("b")]))
+
+    feeder = threading.Thread(target=finish_when_started)
+    feeder.start()
+    result = cli("live", "run", str(live.nb), "-s", "b", "--fresh", "--wait", "--json")
+    feeder.join()
+    assert result.exit_code == 0, result.output
+    assert live.driver.fresh == [True]
+    assert json.loads(result.stdout)["up_to_date"] == ["a"]
+
 def test_run_while_a_run_is_under_way_exits_5(live) -> None:
     live.on_loop(lambda: live.host.run_requested(1, None))
     result = cli("live", "run", str(live.nb), "-s", "a")
