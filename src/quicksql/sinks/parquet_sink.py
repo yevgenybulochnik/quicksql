@@ -40,5 +40,12 @@ class ParquetSink(Sink):
         ).fetchone()
         return int(rows), str(target)
 
+    def stamp(self, cell_name: str) -> str | None:
+        try:
+            stat = self.path(cell_name).stat()
+        except OSError:
+            return None
+        return f"{stat.st_mtime_ns}-{stat.st_size}"
+
     def ref_expr(self, cell_name: str) -> str:
         return f"read_parquet('{self.path(cell_name)}')"

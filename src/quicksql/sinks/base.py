@@ -32,6 +32,13 @@ class Sink(ABC):
     def write(self, cell: RenderedCell, view: str, conn: Any) -> tuple[int, str]:
         """Land the result view at the destination; return (rows, target)."""
 
+    def stamp(self, cell_name: str) -> str | None:
+        """What tells this landed output from any other written to the same
+        place, without reading it (a file's mtime and size). A run compares it
+        with the one it recorded, so an output that another notebook replaced
+        isn't taken for the cell's own. None: nothing there, or can't tell."""
+        return None
+
     @abstractmethod
     def ref_expr(self, cell_name: str) -> str:
         """DuckDB expression for reading this cell's landed output back."""

@@ -185,7 +185,10 @@ the runtime order is registry state, and this makes it readable.
 
   `tests/conftest.py`'s `tsql_engine` fixture is a complete, offline example.
 - `@sink("name")` — a new destination: `prepare` (ATTACH/mkdir), `write`, and
-  `ref_expr` (how downstream DuckDB cells read it back).
+  `ref_expr` (how downstream DuckDB cells read it back). Optionally `stamp(cell_name)`: a
+  string that changes when anything rewrites the output (parquet's is the file's mtime and
+  size). `r` and `run -s` read an up-to-date upstream instead of rerunning it; without a
+  stamp they only check that `ref_expr` still reads.
 - `@source_reader("name")` — map a file extension to a DuckDB reader expression;
   declare required extensions via `requires`.
 
