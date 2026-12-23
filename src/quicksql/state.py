@@ -10,9 +10,10 @@ read the old output, is still fresh.
 
 Each notebook's state file, under ``~/.quicksql/state/`` (``$QSQL_HOME`` moves
 the whole directory), keeps each cell's last run's status and what its landed
-output was built from. It feeds ``quicksql status`` and the fingerprints of
-later runs' downstream cells; nothing is ever skipped because of it (no result
-caching). Losing it costs only ``status``'s memory, so keying it on the
+output was built from. It feeds ``quicksql status``, the fingerprints of
+later runs' downstream cells, and which upstreams an explicit run (``run -s``,
+the TUI's ``r``) leaves out as up to date (``out_of_date``); a cell a run was
+asked for always runs. Losing it costs only that memory, so keying it on the
 notebook's path is safe: a moved notebook starts over as ``new``.
 """
 
@@ -39,11 +40,15 @@ _VERSION = 2  # 1 was one shared file next to the notebooks
 @dataclass(frozen=True)
 class Landed:
     """What a landed output was built from: its fingerprint, and the parts
-    that make it up, so status can say why it went stale."""
+    that make it up, so status can say why it went stale. ``at`` is when it
+    landed (epoch seconds) and ``stamp`` its sink's (``Sink.stamp``); an entry
+    written before they were recorded has neither."""
 
     fingerprint: str
     own: str
     upstreams: dict[str, str | None] = field(default_factory=dict)
+    at: float = 0.0
+    stamp: str | None = None
 
 
 @dataclass(frozen=True)
@@ -205,11 +210,14 @@ def _why_stale(built: Landed | None, own: str, upstreams: Mapping[str, str | Non
     return "its upstreams changed"  # one it read is no longer an upstream
 
 
-def statuses(project: Project) -> list[CellStatus]:
-    """Each cell's state against the state file: ok, failed or skipped (its
-    last run), stale (its landed output was built from something else than
-    the cell would be built from now), or new (never run)."""
-    state = read_state(project)
+def statuses(
+    project: Project, state: Mapping[str, CellState] | None = None
+) -> list[CellStatus]:
+    """Each cell's state against the state file (or the ``state`` given): ok,
+    failed or skipped (its last run), stale (its landed output was built from
+    something else than the cell would be built from now), or new (never run)."""
+    if state is None:
+        state = read_state(project)
     landed = {name: cell.landed for name, cell in state.items()}
     out = []
     for name in project.order:
@@ -227,3 +235,18 @@ def statuses(project: Project) -> list[CellStatus]:
             status, reason = "ok", ""
         out.append(CellStatus(name, status, reason, current, built.fingerprint if built else None))
     return out
+
+
+def out_of_date(project: Project, state: Mapping[str, CellState]) -> set[str]:
+    """The cells to rerun before a cell reads them, as far as the notebook can
+    tell: every one ``statuses`` doesn't call ok, and every one with an
+    upstream that landed again after it did. That one was built from the same
+    (its fingerprint hasn't changed), but maybe over changed source data."""
+    found = {s.cell for s in statuses(project, state) if s.status != "ok"}
+    landed = {name: cell.landed for name, cell in state.items() if cell.landed is not None}
+    for name, cell in project.cells.items():
+        if name in landed and any(
+            landed[up].at > landed[name].at for up in cell.depends_on if up in landed
+        ):
+            found.add(name)
+    return found

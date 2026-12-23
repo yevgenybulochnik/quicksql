@@ -200,6 +200,9 @@ class RunEvent:
     # (closure / missing-temp upstreams included) — consumers can't derive it
     # from their own select list
     cells: tuple[str, ...] | None = None
+    # run_started only: upstreams of the selected cells that this run leaves
+    # out, because what they landed is up to date
+    up_to_date: tuple[str, ...] | None = None
 
     def to_dict(self, rows: int = 0) -> dict[str, Any]:
         """The event as JSON-safe values; ``rows`` adds the result's preview
@@ -209,6 +212,7 @@ class RunEvent:
             "cell": self.cell,
             "detail": self.detail,
             "cells": list(self.cells) if self.cells is not None else None,
+            "up_to_date": list(self.up_to_date) if self.up_to_date is not None else None,
             "result": self.result.to_dict(rows) if self.result is not None else None,
         }
 
@@ -255,13 +259,14 @@ class RunContext:
         detail: str = "",
         result: Any = None,
         cells: tuple[str, ...] | None = None,
+        up_to_date: tuple[str, ...] | None = None,
     ) -> None:
         """Stream a RunEvent to the consumer; a broken callback lands in the
         log instead of killing the run (events are observability, not control)."""
         if self.on_event is None:
             return
         try:
-            self.on_event(RunEvent(kind=kind, cell=cell, detail=detail, result=result, cells=cells))
+            self.on_event(RunEvent(kind, cell, detail, result, cells, up_to_date))
         except Exception as exc:
             self.log.append(f"on_event callback failed for {kind}: {exc}")
 
