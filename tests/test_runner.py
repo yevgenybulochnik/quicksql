@@ -3,7 +3,7 @@ import sqlite3
 import polars as pl
 import pytest
 
-from quicksql.bootstrap import compile_text
+from quicksql.bootstrap import compile_file, compile_text
 from quicksql.plugins.base import Plugin
 from quicksql.models import Preview
 from quicksql.runner import RunSession, run_project
@@ -177,14 +177,14 @@ def test_failed_upstream_skips_downstream_in_a_reused_session(tmp_path) -> None:
     session = RunSession()
     try:
         assert all(r.ok for r in run_project(compile_text(good, root=tmp_path), session=session))
-        assert {"a", "b"} <= session.materialized
+        assert {"a", "b"} <= session.materialized.keys()
         results = {
             r.cell: r for r in run_project(compile_text(bad, root=tmp_path), session=session)
         }
         assert results["a"].ok is False
         assert results["b"].ok is False, "b ran on a's stale temp table"
         assert [results[n].status for n in "abc"] == ["failed", "skipped", "skipped"]
-        assert not {"a", "b"} & session.materialized
+        assert not {"a", "b"} & session.materialized.keys()
     finally:
         session.close()
 
@@ -996,11 +996,173 @@ def test_a_third_party_engine_runs_each_statement_split_in_its_dialect(
     assert tsql_engine == ["SELECT 1 AS [a;b]", "SELECT 2 AS x"]
 
 
+# ---------- an explicit run (r, run -s) leaves out the upstreams that are up to date ----------
+
+CHAIN = (  # a on sqlite, so b reads its parquet; b and c share the conduit
+    "-- @cell a\n-- @input: {sqlite: \":memory:\"}\nSELECT 1 AS x\n"
+    "-- @cell b\nSELECT x FROM {{ ref('a') }}\n"
+    "-- @cell c\nSELECT x FROM {{ ref('b') }}\n"
+)
+
+
+@pytest.fixture
+def explicit(tmp_path):
+    """``explicit(text, select, session=, fresh=)``: save the notebook, run
+    ``select`` as r and ``run -s`` do, and say which cells ran."""
+    path = tmp_path / "nb.qsql"
+
+    def go(text, select=None, *, session=None, fresh=False, status="ok"):
+        path.write_text(text)
+        results = run_project(compile_file(path), select=select, session=session, fresh=fresh)
+        assert {r.status for r in results} == {status}, [r.error for r in results]
+        return [r.cell for r in results]
+
+    return go
+
+
 @pytest.fixture
 def session():
     live = RunSession()
     yield live
     live.close()
+
+
+def test_an_explicit_run_leaves_out_upstreams_that_are_up_to_date(explicit, session) -> None:
+    assert explicit(CHAIN, session=session) == ["a", "b", "c"]
+    assert explicit(CHAIN, ["c"], session=session) == ["c"]
+
+
+def test_a_later_process_reads_an_up_to_date_upstreams_landed_output(explicit) -> None:
+    explicit(CHAIN)
+    assert explicit(CHAIN, ["b"]) == ["b"]  # a's parquet stands
+
+
+def test_a_later_process_reruns_an_upstream_whose_temp_is_gone(explicit) -> None:
+    """c reads b as a temp table, which went with its session; b in turn reads
+    a's parquet, which stands."""
+    explicit(CHAIN)
+    assert explicit(CHAIN, ["c"]) == ["b", "c"]
+
+
+def test_fresh_runs_every_upstream(explicit, session) -> None:
+    explicit(CHAIN, session=session)
+    assert explicit(CHAIN, ["c"], session=session, fresh=True) == ["a", "b", "c"]
+
+
+def test_an_explicit_run_of_cells_never_run_runs_their_upstreams(explicit) -> None:
+    assert explicit(CHAIN, ["c"]) == ["a", "b", "c"]
+
+
+def test_an_edited_upstream_reruns_with_everything_between(explicit, session, tmp_path) -> None:
+    explicit(CHAIN, session=session)
+    edited = CHAIN.replace("SELECT 1 AS x", "SELECT 2 AS x")
+    assert explicit(edited, ["c"], session=session) == ["a", "b", "c"]
+    assert pl.read_parquet(tmp_path / "data" / "c.parquet")["x"].to_list() == [2]
+
+
+def test_an_upstream_whose_last_run_failed_reruns(explicit, session, tmp_path) -> None:
+    con = sqlite3.connect(tmp_path / "db.sqlite")
+    con.execute("CREATE TABLE t AS SELECT 1 AS x")
+    con.commit()
+    text = CHAIN.replace(":memory:", "db.sqlite").replace("SELECT 1 AS x", "SELECT x FROM t")
+    explicit(text, session=session)
+    con.execute("ALTER TABLE t RENAME TO gone")
+    con.commit()
+    explicit(text, ["a"], session=session, status="failed")
+    con.execute("ALTER TABLE gone RENAME TO t")
+    con.commit()
+    con.close()
+    # the same text a landed from before the failure, but its last run wasn't ok
+    assert explicit(text, ["b"], session=session) == ["a", "b"]
+
+
+def test_an_upstream_reruns_once_its_own_upstream_landed_again(explicit, session, tmp_path) -> None:
+    """r on a picks up new source data; nothing in the notebook changed, so
+    b's fingerprint doesn't either, but b is built from a's old rows."""
+    con = sqlite3.connect(tmp_path / "db.sqlite")
+    con.execute("CREATE TABLE t AS SELECT 1 AS x")
+    con.commit()
+    text = CHAIN.replace(":memory:", "db.sqlite").replace("SELECT 1 AS x", "SELECT x FROM t")
+    explicit(text, session=session)
+    con.execute("UPDATE t SET x = 2")
+    con.commit()
+    con.close()
+    assert explicit(text, ["a"], session=session) == ["a"]
+    assert explicit(text, ["c"], session=session) == ["b", "c"]
+    assert pl.read_parquet(tmp_path / "data" / "c.parquet")["x"].to_list() == [2]
+
+
+def test_cells_between_two_selected_ones_rerun(explicit, session) -> None:
+    explicit(CHAIN, session=session)
+    assert explicit(CHAIN, ["a", "c"], session=session) == ["a", "b", "c"]
+
+
+def test_an_upstream_whose_output_was_deleted_reruns(explicit, session, tmp_path) -> None:
+    explicit(CHAIN, session=session)
+    (tmp_path / "data" / "a.parquet").unlink()
+    assert explicit(CHAIN, ["b"], session=session) == ["a", "b"]
+    (tmp_path / "data" / "a.parquet").unlink()
+    # b's temp stands and nothing that runs reads a
+    assert explicit(CHAIN, ["c"], session=session) == ["c"]
+
+
+def test_an_upstream_whose_output_something_else_wrote_reruns(explicit, tmp_path) -> None:
+    """Notebooks in one directory share data/: another one's cell ``a`` lands
+    on this one's."""
+    explicit(CHAIN)
+    other = tmp_path / "other.qsql"
+    other.write_text("-- @cell a\nSELECT 99 AS x\n")
+    assert all(r.ok for r in run_project(compile_file(other)))
+    assert explicit(CHAIN, ["b"]) == ["a", "b"]
+    assert pl.read_parquet(tmp_path / "data" / "b.parquet")["x"].to_list() == [1]
+
+
+def test_an_upstream_landed_in_a_database_is_left_out_while_its_table_stands(explicit, tmp_path) -> None:
+    import duckdb
+
+    text = CHAIN.replace("-- @cell a\n", "-- @cell a\n-- @output: {type: duckdb, path: w.db}\n")
+    explicit(text)
+    assert explicit(text, ["b"]) == ["b"]
+    with duckdb.connect(str(tmp_path / "w.db")) as con:
+        con.execute("DROP TABLE a")
+    assert explicit(text, ["b"]) == ["a", "b"]
+
+
+EFFECT = (
+    "-- @cell load\n-- @output: { type: none }\nCREATE OR REPLACE TABLE staged AS SELECT 1 AS x;\n"
+    "-- @cell counted\n-- @depends_on: [load]\nSELECT x FROM staged;\n"
+)
+
+
+def test_a_depends_on_upstream_is_left_out_only_where_its_effects_stand(explicit, session) -> None:
+    """What it did can't be checked. It stands in the session it ran in; a
+    later process's in-memory database never saw it."""
+    explicit(EFFECT, session=session)
+    assert explicit(EFFECT, ["counted"], session=session) == ["counted"]
+    assert explicit(EFFECT, ["counted"]) == ["load", "counted"]
+
+
+def test_a_depends_on_upstreams_effects_go_with_its_session(explicit, session) -> None:
+    explicit(EFFECT, session=session)
+    on_disk = "-- @input: { duckdb: other.db }\n" + EFFECT
+    explicit(on_disk, session=session)  # the conduit moved to other.db
+    explicit(EFFECT, ["load"], session=session)  # and back, to a new in-memory one
+    assert explicit(EFFECT, ["counted"], session=session) == ["counted"]
+    session.conn.close()
+    session.conn = None
+    assert explicit(EFFECT, ["counted"], session=session) == ["load", "counted"]
+
+
+def test_a_temp_left_from_before_its_cell_last_ran_is_not_read(explicit, session, tmp_path) -> None:
+    """a ran again while nothing read it in-context, so its temp still holds
+    the first version when b reads it again."""
+    reads = "-- @cell a\nSELECT 1 AS x\n-- @cell b\nSELECT x FROM {{ ref('a') }}\n"
+    apart = "-- @cell a\nSELECT 2 AS x\n-- @cell b\nSELECT 0 AS x\n"
+    again = reads.replace("SELECT 1", "SELECT 2")
+    explicit(reads, session=session)
+    explicit(apart, session=session)
+    assert explicit(again, ["b"], session=session) == ["a", "b"]
+    assert pl.read_parquet(tmp_path / "data" / "b.parquet")["x"].to_list() == [2]
 
 
 def test_an_exact_rerun_doesnt_read_a_temp_from_before_its_cell_last_ran(session, tmp_path) -> None:
@@ -1011,3 +1173,32 @@ def test_an_exact_rerun_doesnt_read_a_temp_from_before_its_cell_last_ran(session
         run_project(compile_text(text, root=tmp_path), session=session)
     run_project(compile_text(again, root=tmp_path), select=["b"], closure=False, session=session)
     assert pl.read_parquet(tmp_path / "data" / "b.parquet")["x"].to_list() == [2]
+
+
+def test_a_temp_recreated_from_an_edit_since_undone_is_not_read(explicit, session, tmp_path) -> None:
+    """A lost session's temps come back from the notebook's SQL as it is then,
+    without landing: a's temp holds an edit its landed output never had."""
+    from quicksql.models import RunContext
+    from quicksql.runner import execute_cell
+
+    text = "-- @cell a\nSELECT 1 AS x\n-- @cell b\nSELECT x FROM {{ ref('a') }}\n"
+    explicit(text, session=session)
+    edited = compile_text(text.replace("SELECT 1", "SELECT 2"), root=tmp_path)
+    ctx = RunContext(session.conn, tmp_path, config=edited.config, session=session,
+                     registries=edited.registries)
+    execute_cell(edited.cells["a"], ctx, land=False)
+    assert explicit(text, ["b"], session=session) == ["a", "b"]
+    assert pl.read_parquet(tmp_path / "data" / "b.parquet")["x"].to_list() == [1]
+
+
+def test_run_started_names_the_upstreams_left_out(explicit, session, tmp_path) -> None:
+    explicit(CHAIN, session=session)
+    events: list = []
+    project = compile_file(tmp_path / "nb.qsql")
+    run_project(project, select=["c"], session=session, on_event=events.append)
+    [started] = [e for e in events if e.kind == "run_started"]
+    assert (started.cells, started.up_to_date) == (("c",), ("a", "b"))
+    assert started.line() == "run started — 1 cell(s): c; up to date: a, b"
+    run_project(project, session=session, on_event=events.append)
+    assert events[-1].kind == "run_finished"
+    assert [e.up_to_date for e in events if e.kind == "run_started"][-1] == ()

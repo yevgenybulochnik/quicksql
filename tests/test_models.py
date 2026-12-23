@@ -99,7 +99,7 @@ def test_a_run_event_to_dict_is_json_safe_and_carries_its_result() -> None:
     started = RunEvent("run_started", detail="2 cell(s): a, b", cells=("a", "b"))
     assert started.to_dict() == {
         "kind": "run_started", "cell": None, "detail": "2 cell(s): a, b",
-        "cells": ["a", "b"], "result": None,
+        "cells": ["a", "b"], "up_to_date": None, "result": None,
     }
     result = RunResult(cell="a", status="ok", rows=1, preview=Preview(("x",), ((1,),)))
     finished = RunEvent("cell_finished", "a", result=result).to_dict(rows=1)

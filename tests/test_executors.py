@@ -521,6 +521,29 @@ def test_bigquery_multistatement_script_lands_terminal(tmp_path, bq_emulator) ->
     assert sorted(landed["m"].to_list()) == [30, 40]
 
 
+@pytest.mark.bigquery
+def test_an_explicit_run_leaves_out_an_up_to_date_bigquery_upstream(tmp_path, bq_emulator) -> None:
+    from quicksql.bootstrap import compile_file
+    from quicksql.runner import run_project
+
+    path = tmp_path / "nb.qsql"
+    path.write_text(
+        "-- @cell nums\n"
+        f"/*@ input: {{ bigquery: {{ project: quicksql-test, endpoint: {bq_emulator} }} }} */\n"
+        "SELECT 1 AS n UNION ALL SELECT 2 AS n;\n"
+        "-- @cell top\nSELECT max(n) AS n FROM {{ ref('nums') }};\n"
+    )
+
+    def run(select=None, **kwargs) -> list[str]:
+        results = run_project(compile_file(path), select=select, **kwargs)
+        assert all(r.ok for r in results), [r.error for r in results]
+        return [r.cell for r in results]
+
+    assert run() == ["nums", "top"]
+    assert run(["top"]) == ["top"]  # a later process: no query is billed
+    assert run(["top"], fresh=True) == ["nums", "top"]
+
+
 class FakePgCursor:
     """Stands in for a psycopg cursor: .description (objects with .name) + rows."""
 
