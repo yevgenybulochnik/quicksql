@@ -1450,7 +1450,7 @@ async def test_ctrl_nav_keys_dont_act_in_the_search_input_or_an_overlay(deep_cat
 
         async def press_each_staying_put(tab: str, mode: str) -> None:
             # one at a time: a pair like ctrl+h, ctrl+l would cancel out
-            for key in ("ctrl+h", "ctrl+j", "ctrl+k", "ctrl+l"):
+            for key in ("ctrl+h", "ctrl+j", "ctrl+k", "ctrl+l", "ctrl+r"):
                 await pilot.press(key)
                 await _settle(app, pilot)
                 assert (tabs.active, app.mode) == (tab, mode), key
@@ -1859,7 +1859,7 @@ async def test_question_mark_opens_help_overlay_covering_all_key_layers(notebook
     }
     # footer bindings and on_key-only keys alike are covered
     keys = ("r", "R", "S", "y", "f", "gg", "[", "]", "-", "n", "?", "|", "w", "esc", *"12345",
-            "ctrl+h", "ctrl+j", "ctrl+k", "ctrl+l")
+            "ctrl+h", "ctrl+j", "ctrl+k", "ctrl+l", "ctrl+r")
     for key in keys:
         assert key in documented, f"{key!r} missing from the help overlay"
 
@@ -2638,3 +2638,44 @@ async def test_a_live_tui_logs_why_it_isnt_serving(notebook) -> None:
             await pilot2.pause()
             lines = [s.text for s in second.query_one("#log", RichLog).lines]
             assert any("agent socket off" in line for line in lines)
+
+
+# ---------- r leaves out up-to-date upstreams; ctrl+r runs them all ----------
+
+
+async def _ran(app, pilot, key: str) -> list[str]:
+    """The cells the run that ``key`` starts runs."""
+    seq = app.host.seq
+    await pilot.press(key)
+    await app.workers.wait_for_complete()
+    await pilot.pause()
+    return [e["cell"] for e in app.host.since(seq) if e["kind"] == "cell_finished"]
+
+
+async def test_r_leaves_out_up_to_date_upstreams_and_ctrl_r_runs_them(notebook) -> None:
+    app = QsqlApp(path=notebook, watch=False)
+    async with app.run_test(size=(100, 40)) as pilot:
+        assert await _ran(app, pilot, "R") == ["users", "events", "active_user_events"]
+        app.focus_cell("active_user_events", None)
+        await pilot.pause()
+        assert await _ran(app, pilot, "r") == ["active_user_events"]
+        assert await _ran(app, pilot, "ctrl+r") == ["users", "events", "active_user_events"]
+
+
+async def test_ctrl_r_on_the_catalog_tab_never_runs_cells(notebook) -> None:
+    app = QsqlApp(path=notebook, watch=False)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await _ran(app, pilot, "R")
+        await _ran(app, pilot, "S")
+        assert app.mode == "catalog"
+        assert await _ran(app, pilot, "ctrl+r") == []  # it refetches the level
+        await pilot.press("escape")  # keys back on the cell list, the catalog still showing
+        assert app.mode == "cells"
+        assert await _ran(app, pilot, "ctrl+r") == []
+
+
+async def test_ctrl_r_while_typing_a_search_runs_nothing(notebook) -> None:
+    app = QsqlApp(path=notebook, watch=False)
+    async with app.run_test(size=(100, 40)) as pilot:
+        await pilot.press("slash")
+        assert await _ran(app, pilot, "ctrl+r") == []
