@@ -196,6 +196,8 @@ def execute_cell(cell: RenderedCell, ctx: RunContext, land: bool = True) -> str:
     """
     session, private = _context_session(cell, ctx)
     lands_output = ctx.registries.sinks.get(cell.sink_type).lands_output
+    if ctx.session is not None:  # a temp from an earlier run of it is out of date
+        ctx.session.materialized.discard(cell.name)
     scoped = cell.reffed_in_context or bool(cell.context_refs)
     statements = ctx.registries.executors.get(cell.engine).split_statements(cell.sql)
     *setup, final = statements
