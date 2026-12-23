@@ -88,6 +88,17 @@ Across reruns too: when watch or the TUI reruns a cell whose upstream failed (or
 skipped) earlier in the session, it reruns that upstream first, so the cell never reads its
 stale output.
 
+`run -s CELL` runs the cell and the upstreams it needs. An upstream whose output is up to
+date is read, not rerun, and the run says so; `--fresh` runs every upstream. See
+[What reruns, and what's stale](#what-reruns-and-whats-stale).
+
+```console
+$ uv run quicksql run -s report
+  up to date, not run: extract (--fresh runs them too)
+  ...
+  ok report                1 rows     3.1 ms  -> data/report.parquet
+```
+
 ### Scripts and agents: `--json` and exit codes
 
 `quicksql run --json` prints one JSON document on stdout and nothing else: no progress
@@ -114,7 +125,8 @@ usage error). The failing run above, as JSON (messages cut short):
     {"cell": "active_user_events", "status": "skipped", "rows": null, "target": null,
      "elapsed": 0.0, "error": "upstream 'users' failed", "statement": null,
      "traceback": null, "preview": null}
-  ]
+  ],
+  "up_to_date": []
 }
 ```
 
@@ -124,7 +136,8 @@ before any cell ran, such as a `--plugins` module that won't import (exit 1). A 
 numbers, from 1, the cell's statement that failed (`null` when the failure was outside
 them, such as connecting), and the message starts `statement 2 of 3:` when the cell has
 more than one. `elapsed` is in seconds. `preview` appears only with
-`--rows`. Its values are JSON-safe: dates and times as ISO text, decimals as exact text,
+`--rows`. `up_to_date` names the upstreams of `--select`ed cells that didn't run because
+their output is up to date; they aren't in `cells`. Values are JSON-safe: dates and times as ISO text, decimals as exact text,
 NaN as `"nan"`. On `compile_error` or `error`, `cells` is empty and `errors` lists each
 problem as `{"cell", "line", "message"}`; `cell` and `line` are `null` when the problem
 isn't tied to a cell, such as an unknown `--select` cell.
@@ -349,11 +362,11 @@ existing `.qsql` files plus starter templates.
 | Key | Action | Key | Action |
 |---|---|---|---|
 | `j`/`k`, `Enter` | move / dive into a cell or catalog | `F` | frequency table for a column |
-| `r` / `R` | run cell / run all | `I` | describe a column |
+| `r` / `R` | run cell (and upstreams that are out of date) / run all | `I` | describe a column |
 | `t` | toggle raw ↔ rendered SQL | `S` | schema-browser catalog (resumes where you left it) |
 | `a` / `A` | toggle autorun (cell / global) | `V` | open the row set in real VisiData |
 | `/` | search | `o` | open another notebook |
-| `?` | help | `Ctrl+R` | refetch |
+| `?` | help | `Ctrl+R` | run cell with every upstream; on the Catalog tab, refetch the level |
 | `1`–`5` | jump to SQL / Data / Config / Log / Catalog | `Esc` | leave a sheet for the cell list without popping (the dive is kept) |
 | `Ctrl+H` / `Ctrl+L` | previous / next tab, from any mode | `Ctrl+K` / `Ctrl+J` | up to the cell list (like `Esc`) / down into the sheet (like `Enter` on the cell list) |
 
@@ -380,6 +393,22 @@ while toggling `autorun` or `tags` reruns nothing. An `autorun: false` cell neve
 its own, and its downstream keeps reading its old output until it does. Each save ends with
 one closing line: the rerun's counts, `nothing to rerun`, or the compile error.
 
+Running a cell yourself (`r`, `run -s`, `live run -s`) always runs that cell, and of its
+upstreams only these:
+- one that `status` doesn't call `ok`, or whose own upstream has landed again since;
+- one that a cell in the run `ref()`s, when what it reads is gone. Across contexts that's
+  the landed output (deleted, or a Parquet file something else has rewritten). Within a
+  context it's a temp table, which ends with its session: so in a new process, or a TUI
+  just opened, same-context upstreams run again;
+- one named only in `@depends_on`, unless it ran in this session. It's there for its side
+  effects, which quicksql can't check;
+- any cell between two that run.
+
+quicksql can't see that a source file or a remote table changed. To pick that up, run every
+upstream: `Ctrl+R`, `run -s CELL --fresh`, or `R` for the whole notebook.
+
+*Behavior change:* earlier versions ran every upstream each time.
+
 Each run records, in a per-notebook file under `~/.quicksql/state/`, every cell's last
 status and the fingerprint its landed output was built from; nothing is written next to the
 notebook. Set `QSQL_HOME` to move `~/.quicksql` (state files and user templates) elsewhere.
@@ -389,8 +418,8 @@ The file is keyed on the notebook's path, so a moved or renamed notebook starts 
 run, `stale` when its landed output was built from something else than the cell would be
 built from now (it says why: its SQL or config changed, or an upstream landed a new output),
 or `new` if it never ran. Stale is relative to the notebook: source files and remote tables
-aren't fingerprinted. The state file never skips a run: startup still runs every autorun
-cell.
+aren't fingerprinted. `run` without `-s`, `R` and `watch`'s startup don't use it to leave
+anything out.
 
 ### Working alongside an agent: `quicksql live`
 

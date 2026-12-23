@@ -97,7 +97,16 @@ first `@cell`) inherited by every cell.
   ran it with, or first saw it at via `see`), plus downstream through autorun cells.
   Each run writes the notebook's state file under `~/.quicksql/state/` (status + what each
   landed output was built from; `RunSession.landed` is seeded from it) for
-  `quicksql status`; it never skips a run. `$QSQL_HOME` moves `~/.quicksql` (state, user
+  `quicksql status` and for explicit runs. **An explicit run** (`r`, `run -s`, `live run`)
+  runs its cells and leaves out upstreams that are up to date
+  (`runner._leave_out_up_to_date`, named in `run_started`'s `up_to_date`): `status` calls
+  them ok, no upstream of theirs landed later (`Landed.at`), and what the reader needs
+  stands (`_stands`): the live temp for a same-context ref (`RunSession.materialized`, by
+  fingerprint), the landed output for a cross-context one (`Sink.stamp`, then a LIMIT 0
+  read), or, for a plain `@depends_on`, having run in a session still open
+  (`RunSession.effective`). `run_project(fresh=True)` (`ctrl+r`, `--fresh`) runs them all:
+  source files and remote tables aren't fingerprinted. `R`, `run` without `-s` and watch's
+  startup leave nothing out. `$QSQL_HOME` moves `~/.quicksql` (state, user
   templates, the catalog store); an autouse fixture gives every test its own, so tests never
   touch the real one.
   Third-party plugins load via `--plugins mod.or.path.py` or a `quicksqlrc.py` next to the file.

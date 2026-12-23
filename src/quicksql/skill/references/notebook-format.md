@@ -126,4 +126,4 @@ lands, and it can't be `ref()`'d. Order a cell after it with `depends_on`.
 - **Stale** (in `status`) means a cell's output was built from something else than the
   cell would be now: its SQL or result-affecting config changed, or an upstream landed a
   new output. Source files and remote tables aren't tracked: a changed CSV leaves a cell
-  `ok`.
+  `ok`, and `run -s` on a cell downstream leaves it out unless you pass `--fresh`.
