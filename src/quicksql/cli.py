@@ -19,6 +19,7 @@ from .live import protocol as live_protocol
 from .live.client import LiveClient, probe
 from .live.protocol import LiveError, file_hash
 from .overrides import gather_overrides
+from .models import RunEvent
 from .runner import error_message, run_project
 from .scaffold import write_scaffold
 from .state import statuses
@@ -32,6 +33,9 @@ app = typer.Typer(
 
 FILE_ARG = typer.Argument(Path("base.qsql"), help="The .qsql/.sql notebook file")
 SET_OPT = typer.Option(None, "--set", help="Override config: key.path=value (repeatable)")
+FRESH_OPT = typer.Option(
+    False, "--fresh", help="With --select: run every upstream, also those that are up to date"
+)
 PLUGINS_OPT = typer.Option(
     None, "--plugins", help="Extra plugin module (dotted name or path/to/file.py, repeatable)"
 )
@@ -125,7 +129,10 @@ def _where(r: dict[str, Any]) -> str:
 @app.command()
 def run(
     file: Path = FILE_ARG,
-    select: Optional[list[str]] = typer.Option(None, "--select", "-s", help="Run these cells (+ upstreams)"),
+    select: Optional[list[str]] = typer.Option(
+        None, "--select", "-s", help="Run these cells (+ upstreams that are out of date)"
+    ),
+    fresh: bool = FRESH_OPT,
     set_: Optional[list[str]] = SET_OPT,
     plugins: Optional[list[str]] = PLUGINS_OPT,
     json_out: bool = typer.Option(
@@ -138,6 +145,10 @@ def run(
 ) -> None:
     """Compile and run cells in dependency order, landing each via its sink.
 
+    With --select, an upstream whose output is up to date is read, not rerun. The
+    notebook can't tell when a source file or a remote table changed: --fresh reruns
+    every upstream to pick that up.
+
     Exit codes: 0 all ok, 1 a cell failed, 3 the notebook is missing or didn't compile or
     --select names an unknown cell (2 is a usage error)."""
     if rows and not json_out:
@@ -145,11 +156,11 @@ def run(
     _refuse_while_live(file, json_out)
     selected = list(select) if select else None
     if json_out:
-        _run_json(file, selected, set_, plugins, rows)
+        _run_json(file, selected, set_, plugins, rows, fresh)
         return
     project = _project(file, set_, plugins)
     try:
-        results = run_project(project, select=selected, on_event=_live_event)
+        results = run_project(project, select=selected, on_event=_live_event, fresh=fresh)
     except QsqlError as exc:  # an unknown --select cell
         typer.secho(str(exc), fg="red")
         raise typer.Exit(EXIT_COMPILE)
@@ -163,6 +174,7 @@ def _run_json(
     sets: list[str] | None,
     plugins: list[str] | None,
     rows: int,
+    fresh: bool,
 ) -> None:
     """``run --json``: stdout gets the one document and nothing else (no
     progress events), whatever goes wrong; compile warnings stay on stderr."""
@@ -170,8 +182,14 @@ def _run_json(
     results = []
     errors: list[dict[str, Any]] = []
     status = "ok"
+    up_to_date: list[str] = []
+
+    def note(event: RunEvent) -> None:
+        up_to_date.extend(event.up_to_date or ())
+
     try:
-        results = run_project(_compile(file, sets, plugins), select=select)
+        project = _compile(file, sets, plugins)
+        results = run_project(project, select=select, on_event=note, fresh=fresh)
     except QsqlError as exc:  # before any cell ran: compile, or an unknown --select
         status, errors = "compile_error", error_dicts(exc)
     except Exception as exc:  # before any cell ran: a plugin that won't import, a locked db
@@ -186,6 +204,7 @@ def _run_json(
         "elapsed": round(time.perf_counter() - started, 4),
         "errors": errors,
         "cells": [r.to_dict(rows) for r in results],
+        "up_to_date": up_to_date,
     }
     # indented for a terminal, one line for a pipe (an agent, jq) — like gh.
     # to_dict is JSON-safe; default=str covers a plugin's odd target (a Path, ...)
@@ -209,6 +228,7 @@ def _refuse_while_live(file: Path, json_out: bool = False) -> None:
             "file": str(file), "status": "refused",
             "summary": {"ok": 0, "failed": 0, "skipped": 0}, "elapsed": 0.0,
             "errors": [{"cell": None, "line": None, "message": message}], "cells": [],
+            "up_to_date": [],
         }
         typer.echo(json.dumps(doc))
     else:
@@ -221,6 +241,9 @@ def _live_event(event) -> None:
     _print_results, so only the in-flight kinds print here."""
     if event.kind in ("cell_started", "cell_step"):
         typer.secho(f"  {event.line()}", dim=True)
+    elif event.kind == "run_started" and event.up_to_date:
+        left_out = ", ".join(event.up_to_date)
+        typer.secho(f"  up to date, not run: {left_out} (--fresh runs them too)", dim=True)
     elif event.kind == "note":
         typer.secho(f"  {event.line()}", fg="yellow")
 
@@ -773,14 +796,17 @@ def live_autorun(
 @live_app.command("run")
 def live_run(
     file: Path = FILE_ARG,
-    select: Optional[list[str]] = typer.Option(None, "--select", "-s", help="Run these (+ upstreams)"),
+    select: Optional[list[str]] = typer.Option(
+        None, "--select", "-s", help="Run these (+ upstreams that are out of date)"
+    ),
+    fresh: bool = FRESH_OPT,
     all_: bool = typer.Option(False, "--all", help="Run every cell, and arm (the R key)"),
     cancel: bool = typer.Option(False, "--cancel", help="Replace a run under way instead of refusing"),
     wait: bool = typer.Option(False, "--wait", help="Wait for the run and print its results"),
     timeout: float = typer.Option(600, "--timeout", help="With --wait: seconds to wait"),
     json_out: bool = JSON_OPT,
 ) -> None:
-    """Run cells in the TUI, as r and R do.
+    """Run cells in the TUI, as r and R do (with --fresh, as ctrl+r does).
 
     Refused (exit 5) while a run is under way, unless --cancel. With --wait, the same document as
     `quicksql run --json`, and exit 1 if a cell failed."""
@@ -790,7 +816,7 @@ def live_run(
 
     def go(client: LiveClient) -> Any:
         params = {"all": True} if all_ else {"cells": list(select)}
-        run_id = client.call("run", cancel=cancel, **params)["run_id"]
+        run_id = client.call("run", cancel=cancel, fresh=fresh, **params)["run_id"]
         if not wait:
             return {"run_id": run_id}
         return client.call("run.wait", run_id=run_id, timeout=timeout)
@@ -805,7 +831,7 @@ def live_run(
         doc = {
             "file": str(file), "run_id": got["run_id"], "status": status, "summary": counts,
             "elapsed": round(time.perf_counter() - started, 4), "errors": [],
-            "cells": got["cells"],
+            "cells": got["cells"], "up_to_date": got.get("up_to_date", []),
         }
         typer.echo(json.dumps(doc, default=str))
     else:

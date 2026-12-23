@@ -73,7 +73,7 @@ class QsqlApp(App):
         Binding("o", "open_notebook", "open"),
         Binding("slash", "search", "search", key_display="/"),
         Binding("question_mark", "help", "help", key_display="?"),
-        Binding("ctrl+r", "refetch", "refetch", show=False),
+        Binding("ctrl+r", "refresh_all", "run with every upstream", show=False),
         Binding("ctrl+d", "page(1)", "page down", show=False),
         Binding("ctrl+u", "page(-1)", "page up", show=False),
     ]
@@ -526,6 +526,20 @@ class QsqlApp(App):
         if self.current_cell:
             self.runs.start([self.current_cell], closure=True, path=self.path)
 
+    def action_refresh_all(self) -> None:
+        """ctrl+r: take nothing as it was saved. On the Catalog tab, reload the
+        current level; anywhere else, run the cell and all its upstreams, also
+        those r leaves out as up to date (their source data may have changed,
+        which the notebook can't tell)."""
+        if self.query_one(TabbedContent).active == "tab_catalog":
+            if self.mode == "catalog":
+                self.catalog.refetch()
+            else:
+                self.notify("ctrl+r reloads a catalog level once you're in it (S). To run the "
+                            "cell with every upstream, leave the Catalog tab first.")
+        elif self.current_cell and not self.query_one("#search", Input).has_focus:
+            self.runs.start([self.current_cell], closure=True, path=self.path, fresh=True)
+
     def action_run_all(self) -> None:
         self.host.set_armed(True, by="keys")
         self.runs.start(None, closure=True, path=self.path)
@@ -562,11 +576,6 @@ class QsqlApp(App):
         if tabs.active != "tab_catalog":
             tabs.active = "tab_catalog"
         self.catalog.dive()
-
-    def action_refetch(self) -> None:
-        """ctrl+r: drop the current catalog sheet's cached frame and reload it."""
-        if self.mode == "catalog":
-            self.catalog.refetch()
 
     def action_search(self) -> None:
         self._input_mode = "search"

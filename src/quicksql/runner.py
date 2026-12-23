@@ -32,6 +32,7 @@ from .state import (
     cell_inputs,
     current_fingerprints,
     fingerprint,
+    out_of_date,
     read_state,
     state_file,
     write_state,
@@ -59,7 +60,11 @@ class RunSession:
         self.tmpdir: str | None = None
         self.loaded_extensions: set[str] = set()
         self.engine_sessions: dict[str, Any] = {}  # context key -> engine session
-        self.materialized: set[str] = set()  # cells with a live temp table
+        # cell with a live temp table -> the fingerprint the temp was built from
+        self.materialized: dict[str, str] = {}
+        # cells that came out ok in a context session still open: whatever else
+        # they did there (a table created, a setting) stands
+        self.effective: set[str] = set()
         self.last_status: dict[str, Status] = {}  # cell -> its latest result's status
         self.landed: dict[str, Landed] = {}  # cell -> what its landed output was built from
         # cell -> the fingerprint this session last ran it with, or first saw it at
@@ -75,7 +80,8 @@ class RunSession:
             self.conn = duckdb.connect(target)
             self._target = target
             self.loaded_extensions = set()
-            self.materialized = set()  # conduit temps died with the connection
+            self.materialized = {}  # conduit temps died with the connection
+            self.effective = set()
             self.engine_sessions = {  # and the sessions on it
                 key: live for key, live in self.engine_sessions.items()
                 if not isinstance(live, ConduitSession)
@@ -109,7 +115,8 @@ class RunSession:
             if callable(close):
                 close()
         self.engine_sessions = {}
-        self.materialized = set()
+        self.materialized = {}
+        self.effective = set()
         self.last_status = {}
         self.landed = {}
         self.seen = {}
@@ -158,6 +165,74 @@ def _expand_stale_upstreams(project: Project, names: list[str], session: RunSess
     return [n for n in project.order if n in wanted]
 
 
+def _leave_out_up_to_date(
+    project: Project, select: list[str], closure: list[str], session: RunSession, ctx: RunContext
+) -> list[str]:
+    """What an explicit run (r, ``run -s``) runs of ``closure``, the selected
+    cells and all their upstreams: the selected cells, up to date or not; each
+    upstream that's out of date; each upstream whose output a cell that runs
+    couldn't read (``_stands``); and each cell in between that reads a cell
+    that runs, since what it was built from is about to be replaced."""
+    known = _known_state(project, session)
+    run = set(select) | (out_of_date(project, known) & set(closure))
+    checked: dict[str, bool] = {}  # a landed output is looked up once
+    grew = True
+    while grew:  # each pass may add upstreams that others in the closure read
+        before = len(run)
+        for name in closure:
+            cell = project.cells[name]
+            if name in run:
+                run.update(
+                    up for up in cell.depends_on
+                    if up not in run and not _stands(project, cell, up, known, session, ctx, checked)
+                )
+            elif not run.isdisjoint(cell.depends_on):
+                run.add(name)
+        grew = len(run) > before
+    return [n for n in closure if n in run]
+
+
+def _stands(
+    project: Project,
+    cell: RenderedCell,
+    upstream: str,
+    known: dict[str, CellState],
+    session: RunSession,
+    ctx: RunContext,
+    checked: dict[str, bool],
+) -> bool:
+    """Whether what ``cell`` needs of an up-to-date ``upstream`` is still
+    there: the temp a same-context ref() reads, or the landed output any other
+    ref() reads. A plain @depends_on edge is there for what the upstream did,
+    which only the session it ran in can vouch for."""
+    landed = known[upstream].landed if upstream in known else None
+    if landed is None:
+        return False
+    if upstream in cell.context_refs:
+        return session.materialized.get(upstream) == landed.fingerprint
+    if upstream not in cell.external_refs:
+        return upstream in session.effective
+    if upstream not in checked:
+        checked[upstream] = _output_stands(project, upstream, landed, ctx)
+    return checked[upstream]
+
+
+def _output_stands(project: Project, name: str, landed: Landed, ctx: RunContext) -> bool:
+    """Whether the output ``name`` landed is still where it landed it. Any
+    trouble finding out is a no: the cell reruns, and its run says what's wrong."""
+    try:
+        sink = make_sink(project.cells[name].config, ctx.root, project.registries)
+        if sink.stamp(name) != landed.stamp:
+            return False
+        for ext in sink.requires:
+            ensure_extension(ctx, ext, name)
+        sink.prepare(ctx.conn)
+        ctx.conn.execute(f"SELECT * FROM {sink.ref_expr(name)} LIMIT 0").fetchall()
+    except Exception:
+        return False
+    return True
+
+
 class StatementError(ExecutorError):
     """One of a cell's statements failed: ``index`` of ``count``, from 1. The
     message numbers it only when there's more than one to tell apart."""
@@ -196,6 +271,8 @@ def execute_cell(cell: RenderedCell, ctx: RunContext, land: bool = True) -> str:
     """
     session, private = _context_session(cell, ctx)
     lands_output = ctx.registries.sinks.get(cell.sink_type).lands_output
+    if ctx.session is not None:  # a temp from an earlier run of it is out of date
+        ctx.session.materialized.pop(cell.name, None)
     scoped = cell.reffed_in_context or bool(cell.context_refs)
     statements = ctx.registries.executors.get(cell.engine).split_statements(cell.sql)
     *setup, final = statements
@@ -217,7 +294,9 @@ def execute_cell(cell: RenderedCell, ctx: RunContext, land: bool = True) -> str:
         if cell.reffed_in_context:
             final = numbered(last, session.materialize, cell.name, final)
             if ctx.session is not None:
-                ctx.session.materialized.add(cell.name)
+                ctx.session.materialized[cell.name] = fingerprint(
+                    *cell_inputs(cell, ctx.config, ctx.session.landed)
+                )
             ctx.emit("cell_step", cell.name, "materialized temp for downstream refs")
         if not land:
             return ""
@@ -229,15 +308,16 @@ def execute_cell(cell: RenderedCell, ctx: RunContext, land: bool = True) -> str:
 
 def _forget_context(project: Project, session: RunSession, key: str) -> None:
     """Close and drop a context's session. Its temps went with it, so they
-    leave session.materialized, and an exact rerun re-materializes them."""
+    leave session.materialized, and an exact rerun re-materializes them; so did
+    whatever else its cells did there."""
     gone = session.engine_sessions.pop(key, None)
     if gone is not None:
         with suppress(Exception):  # it may be dead already
             gone.close()
-    session.materialized -= {
-        n for n in session.materialized
-        if n in project.cells and _context_key(project.cells[n], project.registries) == key
-    }
+    for name in [*session.materialized, *session.effective]:
+        if name in project.cells and _context_key(project.cells[name], project.registries) == key:
+            session.materialized.pop(name, None)
+            session.effective.discard(name)
 
 
 def _context_upstreams(project: Project, cell: RenderedCell) -> list[str]:
@@ -390,8 +470,12 @@ def run_project(
     session: RunSession | None = None,
     on_event: Callable[[RunEvent], None] | None = None,
     cancel: Callable[[], bool] | None = None,
+    fresh: bool = False,
 ) -> list[RunResult]:
-    """Run the selected cells in topo order. ``cancel`` is asked before each
+    """Run the selected cells in topo order, with the upstreams they need:
+    those out of date or whose output is gone, or with ``fresh`` all of them.
+    ``closure=False`` (a save's rerun) runs the selection as planned, plus the
+    upstreams this session can't vouch for. ``cancel`` is asked before each
     cell: once it says True, the cell under way has finished and the rest
     don't start; the run still saves state and emits ``run_finished``."""
     owns_session = session is None
@@ -412,13 +496,20 @@ def run_project(
     names = _selection(project, select, closure)
     if select is not None and not closure:
         names = _expand_stale_upstreams(project, names, session)
+    up_to_date: tuple[str, ...] = ()
+    if select is not None and closure and not fresh:
+        everything = names
+        names = _leave_out_up_to_date(project, select, everything, session, ctx)
+        up_to_date = tuple(n for n in everything if n not in names)
     results: list[RunResult] = []
     run_started = time.perf_counter()
     try:
         ctx.emit(
             "run_started",
-            detail=f"{len(names)} cell(s): {', '.join(names)}",
+            detail=f"{len(names)} cell(s): {', '.join(names)}"
+            + (f"; up to date: {', '.join(up_to_date)}" if up_to_date else ""),
             cells=tuple(names),
+            up_to_date=up_to_date,
         )
         for key in reopened:
             ctx.emit("note", detail=f"{key}: session lost; reopening it")
@@ -452,12 +543,16 @@ def run_project(
                     result = _failed(name, exc)
                 session.seen[name] = built_from
                 if result.ok:
-                    session.landed[name] = Landed(built_from, own, upstreams)
+                    session.landed[name] = Landed(
+                        built_from, own, upstreams, at=time.time(), stamp=_stamp(project, name)
+                    )
+                    session.effective.add(name)
             if not result.ok:
                 failed_roots[name] = roots or [name]
                 # any temp table it left is stale; forgetting it makes a later
                 # exact rerun (watch/TUI) re-include the cell
-                session.materialized.discard(name)
+                session.materialized.pop(name, None)
+                session.effective.discard(name)
                 _drop_stale_temp(cell, session, project.registries)
             # a later exact rerun pulls the cell back in unless this says ok
             session.last_status[name] = result.status
@@ -483,11 +578,17 @@ def run_project(
     return results
 
 
-def _save_state(project: Project, session: RunSession, ctx: RunContext) -> None:
-    """Record each cell's last status and what its landed output was built
-    from; a cell this session hasn't run keeps what the file had."""
-    if project.path is None:
-        return
+def _stamp(project: Project, name: str) -> str | None:
+    """The stamp of the output ``name`` just landed (``Sink.stamp``)."""
+    try:
+        return make_sink(project.cells[name].config, project.root, project.registries).stamp(name)
+    except Exception:  # a plugin's sink: the cell landed all the same
+        return None
+
+
+def _known_state(project: Project, session: RunSession) -> dict[str, CellState]:
+    """Each cell's last status and what its landed output was built from; a
+    cell this session hasn't run has what the state file has."""
     before = read_state(project)
     cells = {}
     for name in project.order:
@@ -495,8 +596,15 @@ def _save_state(project: Project, session: RunSession, ctx: RunContext) -> None:
         landed = session.landed.get(name)
         if status is not None or landed is not None:
             cells[name] = CellState(status, landed)
+    return cells
+
+
+def _save_state(project: Project, session: RunSession, ctx: RunContext) -> None:
+    """Record what's known of each cell in the notebook's state file."""
+    if project.path is None:
+        return
     try:
-        write_state(project, cells)
+        write_state(project, _known_state(project, session))
     except OSError as exc:
         ctx.log.append(f"couldn't write {state_file(project.path)}: {exc}")
 

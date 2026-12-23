@@ -125,3 +125,20 @@ def test_none_sink_lands_nothing_and_is_unreadable(conn, tmp_path) -> None:
 def test_landing_sinks_report_lands_output_true(tmp_path) -> None:
     assert SINKS.get("parquet")({}, tmp_path).lands_output is True
     assert SINKS.get("duckdb")({"path": "w.db"}, tmp_path).lands_output is True
+
+
+def test_a_parquet_outputs_stamp_changes_when_its_file_is_rewritten_or_removed(conn, tmp_path) -> None:
+    import os
+
+    sink = SINKS.get("parquet")({}, tmp_path)
+    assert sink.stamp("users") is None  # nothing landed
+    sink.write(_cell("users"), "v", conn)
+    landed = sink.stamp("users")
+    assert landed is not None and sink.stamp("users") == landed
+    path = tmp_path / "data" / "users.parquet"
+    os.utime(path, ns=(1, path.stat().st_mtime_ns + 1))
+    assert sink.stamp("users") != landed
+
+
+def test_a_sink_that_cant_tell_its_outputs_apart_has_no_stamp(tmp_path) -> None:
+    assert SINKS.get("duckdb")({}, tmp_path).stamp("users") is None

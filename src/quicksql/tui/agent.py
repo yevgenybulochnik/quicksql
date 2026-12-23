@@ -16,8 +16,8 @@ class AppDriver:
     def __init__(self, app: QsqlApp) -> None:
         self.app = app
 
-    def start_run(self, select: Optional[list[str]], closure: bool) -> int:
-        return self.app.runs.start(select, closure=closure, path=self.app.path)
+    def start_run(self, select: Optional[list[str]], closure: bool, fresh: bool) -> int:
+        return self.app.runs.start(select, closure=closure, path=self.app.path, fresh=fresh)
 
     def cancel_run(self) -> None:
         self.app.runs.cancel()

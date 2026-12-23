@@ -53,10 +53,10 @@ class Project:
     def edges(self) -> dict[str, list[str]]:
         return {name: cell.depends_on for name, cell in self.cells.items()}
 
-    def run(self, select: list[str] | None = None) -> list[RunResult]:
+    def run(self, select: list[str] | None = None, fresh: bool = False) -> list[RunResult]:
         from .runner import run_project
 
-        return run_project(self, select=select)
+        return run_project(self, select=select, fresh=fresh)
 
 
 def compile_text(

@@ -191,7 +191,7 @@ class LiveServer:
             "disarm": lambda p: host.set_armed(False, by="agent"),
             "autorun": self._autorun,
             "run": lambda p: host.request_run(
-                _cells(p), bool(p.get("all")), bool(p.get("cancel"))
+                _cells(p), bool(p.get("all")), bool(p.get("cancel")), bool(p.get("fresh"))
             ),
             "run.wait": self._run_wait,
             "cancel": lambda p: host.cancel(),

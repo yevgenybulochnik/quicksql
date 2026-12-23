@@ -175,6 +175,7 @@ class FakeDriver:
         self.host = None  # the LiveHost it drives
         self.gen = 0
         self.started: list[tuple[list[str] | None, bool]] = []
+        self.fresh: list[bool] = []  # per started run: every upstream asked for
         self.cancelled = 0
         self.logged: list[str] = []
         self.repaints = 0
@@ -183,9 +184,10 @@ class FakeDriver:
         self.posted = 0
         self.refreshed: list = []  # the catalog levels it was told changed
 
-    def start_run(self, select, closure):
+    def start_run(self, select, closure, fresh=False):
         self.gen = max(self.gen, self.host.latest_run) + 1  # monotonic, like the TUI's
         self.started.append((select, closure))
+        self.fresh.append(fresh)
         self.host.run_requested(self.gen, None)
         return self.gen
 

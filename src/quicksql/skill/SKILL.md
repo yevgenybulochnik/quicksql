@@ -53,7 +53,7 @@ and the DuckDB files it holds are locked to other processes: read them with
 ```
 quicksql list NOTEBOOK                  # cells: engine, sink, autorun, dependencies
 quicksql show CELL NOTEBOOK             # a cell's rendered SQL (what each ref() became)
-quicksql run NOTEBOOK -s CELL --json    # run CELL and its upstreams; --rows N adds rows
+quicksql run NOTEBOOK -s CELL --json    # run CELL and any upstream out of date; --rows N adds rows
 quicksql head CELL NOTEBOOK --json      # a landed output's first rows, without running
 quicksql status NOTEBOOK --json         # ok / failed / skipped / stale / new per cell
 ```
@@ -101,6 +101,9 @@ it.
 - An effect-only cell (`output: {type: none}`) lands nothing and can't be `ref()`'d; order
   a cell after it with `depends_on`.
 - An `autorun: false` cell never reruns on a save; run it explicitly.
+- `run -s` and `live run -s` leave out upstreams that are up to date (`up_to_date` in the
+  JSON). A changed source file or remote table doesn't show: pass `--fresh` to rerun every
+  upstream.
 - A lasting change is a file edit. The TUI session's switches end when it quits.
 
 ## Exit codes

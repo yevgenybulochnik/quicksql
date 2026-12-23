@@ -8,10 +8,10 @@ import duckdb
 import pytest
 
 from quicksql import config
-from quicksql.bootstrap import builtin_registries, compile_text
+from quicksql.bootstrap import builtin_registries, compile_file, compile_text
 from quicksql.errors import ExecutorError
 from quicksql.models import RunContext
-from quicksql.runner import execute_cell
+from quicksql.runner import RunSession, execute_cell, run_project
 
 pytestmark = pytest.mark.postgres
 
@@ -280,3 +280,58 @@ def test_a_materialized_cells_error_quotes_its_own_sql(seeded, tmp_path) -> None
     assert result.error.endswith(
         "\nLINE 1: SELECT nope FROM nums\n" + " " * len("LINE 1: SELECT ") + "^"
     )
+
+
+# ---------- explicit runs leave out upstreams that are up to date ----------
+
+
+def _run(path, select=None, **kwargs) -> list[str]:
+    results = run_project(compile_file(path), select=select, **kwargs)
+    assert all(r.ok for r in results), [r.error for r in results]
+    return [r.cell for r in results]
+
+
+def test_an_explicit_run_reads_a_postgres_upstreams_live_temp(seeded, tmp_path) -> None:
+    import psycopg
+
+    path = tmp_path / "nb.qsql"
+    path.write_text(
+        _cell_config(seeded)
+        + "-- @cell base\nSELECT n FROM nums;\n"
+        + "-- @cell counted\nSELECT count(*) AS c FROM {{ ref('base') }};\n"
+    )
+
+    def counted() -> int:
+        [(c,)] = duckdb.sql(
+            f"SELECT c FROM read_parquet('{tmp_path}/data/counted.parquet')"
+        ).fetchall()
+        return c
+
+    session = RunSession()
+    try:
+        assert _run(path, session=session) == ["base", "counted"]
+        with psycopg.connect(seeded, autocommit=True) as con:
+            con.execute("INSERT INTO nums VALUES (6)")  # quicksql can't see this
+        assert _run(path, ["counted"], session=session) == ["counted"]
+        assert counted() == 5
+        assert _run(path, ["counted"], session=session, fresh=True) == ["base", "counted"]
+        assert counted() == 6
+    finally:
+        session.close()
+
+
+def test_an_upstream_landed_in_postgres_is_left_out_while_its_table_stands(seeded, tmp_path) -> None:
+    import psycopg
+
+    path = tmp_path / "nb.qsql"
+    path.write_text(
+        _cell_config(seeded)
+        + f"-- @cell landed_base\n/*@ output: {{ type: postgres, dsn: '{seeded}' }} */\n"
+        + "SELECT n FROM nums;\n"
+        + "-- @cell top\n-- @engine: duckdb\nSELECT max(n) AS n FROM {{ ref('landed_base') }};\n"
+    )
+    assert _run(path) == ["landed_base", "top"]
+    assert _run(path, ["top"]) == ["top"]
+    with psycopg.connect(seeded, autocommit=True) as con:
+        con.execute("DROP TABLE landed_base")
+    assert _run(path, ["top"]) == ["landed_base", "top"]

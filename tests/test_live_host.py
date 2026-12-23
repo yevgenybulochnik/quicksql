@@ -309,6 +309,20 @@ def test_an_agent_run_all_arms_like_R(host) -> None:
     assert "agent: run all" in host.driver.logged
 
 
+def test_an_agent_run_can_ask_for_every_upstream(host) -> None:
+    host.request_run(["b"], all_=False, cancel=False)
+    assert host.driver.fresh == [False] and host.driver.logged[-1] == "agent: run b"
+    host.request_run(["b"], all_=False, cancel=True, fresh=True)
+    assert host.driver.fresh == [False, True]
+    assert host.driver.logged[-1] == "agent: run b and every upstream"
+
+
+def test_a_run_record_names_the_upstreams_left_out(host) -> None:
+    host.run_requested(1, None)
+    assert host.run_record(1)["up_to_date"] == []
+    host.run_event(1, RunEvent("run_started", cells=("b",), up_to_date=("a",)))
+    assert host.run_record(1)["up_to_date"] == ["a"]
+
 def test_cancel_stops_the_run_under_way(host) -> None:
     assert host.cancel()["cancelled"] is False  # nothing to cancel
     host.run_requested(1, None)

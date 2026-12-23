@@ -461,6 +461,10 @@ plan below:
   to the notebooks (user-reported: the folder cluttered notebook directories). One file
   per notebook also removes the lost update between two notebooks' runs in one directory.
   `QSQL_HOME` moves `~/.quicksql`, user templates included; tests get their own.
+- Changed after merge (2026-12-23): "no result caching" holds for the cells a run is asked
+  for, no longer for their upstreams. `r`, `run -s` and `live run` leave out an upstream
+  that's up to date (user-reported: a `ref()` reran everything above it each time);
+  `ctrl+r` and `--fresh` run them all. Runs of the whole notebook still skip nothing.
 
 As planned:
 - Fields declare `affects_results` on `qfield`, the way they declare `qsql_merge` today:

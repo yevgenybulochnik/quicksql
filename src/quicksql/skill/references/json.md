@@ -35,8 +35,12 @@ as exact text, NaN as `"nan"`.
 ```json
 {"file": "base.qsql", "status": "failed",
  "summary": {"ok": 1, "failed": 1, "skipped": 1}, "elapsed": 0.0536,
- "errors": [], "cells": [ ...results... ]}
+ "errors": [], "cells": [ ...results... ], "up_to_date": []}
 ```
+
+`"up_to_date"` names the upstreams of `-s` cells that didn't run because their output is up
+to date. They aren't in `"cells"`; read one with `quicksql head`, or rerun them all with
+`--fresh`.
 
 `"status"`: `ok`, `failed`, `compile_error` (the notebook is missing or didn't compile; then
 `"cells"` is empty and `"errors"` lists `{"cell", "line", "message"}`), `error` (something stopped the run before any cell, such as
