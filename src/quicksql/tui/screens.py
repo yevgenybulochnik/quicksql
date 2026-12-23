@@ -130,6 +130,7 @@ class HelpScreen(ModalScreen):
             ("enter", "dive into the Data sheet"),
             ("/", "search cell names"),
             ("r/R", "run cell / run all (R also arms watch reruns)"),
+            ("ctrl+r", "run cell with every upstream (r leaves out up-to-date ones)"),
             ("p", "arm / pause watch reruns without running (autorun)"),
             ("a/A", "which cells autorun: this cell / global filter"),
             ("t", "SQL raw ↔ rendered"),

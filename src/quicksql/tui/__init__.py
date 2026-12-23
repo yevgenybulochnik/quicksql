@@ -17,7 +17,8 @@ Catalog tab (S jumps in; browse via h/l, Enter dives, then drills
 context/dataset/table down to field paths, q pops; levels are cached —
 ctrl+r refetches the current one) .
 | split the data pane into two side-by-side sheets, w switch the focused one .
-t raw/rendered . a/A cell/global autorun . r/R run cell/all . p arm watch
+t raw/rendered . a/A cell/global autorun . r/R run cell/all (r leaves out
+upstreams that are up to date, ctrl+r runs them too) . p arm watch
 (autorun on/off without a full run) .
 V real VisiData . o open/switch notebook (auto-opens as a picker when the
 file doesn't exist; creating from a template prompts for the new file's
