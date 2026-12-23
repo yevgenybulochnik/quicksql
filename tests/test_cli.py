@@ -613,3 +613,40 @@ def test_head_json_on_a_notebook_that_doesnt_compile_is_an_error_document(tmp_pa
     result = runner.invoke(app, ["head", "a", str(f), "--json"])
     assert result.exit_code == 3, result.output
     assert json.loads(result.stdout)["error"]["code"] == "no_project"
+
+
+# ---------- run -s leaves out the upstreams that are up to date; --fresh runs them ----------
+
+
+def _two_engines(tmp_path) -> Path:
+    f = tmp_path / "nb.qsql"
+    f.write_text(
+        "-- @cell a\n-- @input: {sqlite: \":memory:\"}\nSELECT 1 AS x\n"
+        "-- @cell b\nSELECT x FROM {{ ref('a') }}\n"
+    )
+    assert runner.invoke(app, ["run", str(f)]).exit_code == 0
+    return f
+
+
+def test_run_select_leaves_out_an_up_to_date_upstream_and_says_so(tmp_path) -> None:
+    f = _two_engines(tmp_path)
+    result = runner.invoke(app, ["run", str(f), "-s", "b"])
+    assert result.exit_code == 0, result.output
+    assert "ok b" in result.output and "ok a" not in result.output
+    assert "up to date, not run: a (--fresh runs them too)" in result.output
+
+
+def test_run_select_fresh_runs_every_upstream(tmp_path) -> None:
+    f = _two_engines(tmp_path)
+    result = runner.invoke(app, ["run", str(f), "-s", "b", "--fresh"])
+    assert result.exit_code == 0, result.output
+    assert "ok a" in result.output and "ok b" in result.output
+    assert "up to date" not in result.output
+
+
+def test_run_json_names_the_upstreams_left_out(tmp_path) -> None:
+    f = _two_engines(tmp_path)
+    doc = json.loads(runner.invoke(app, ["run", str(f), "-s", "b", "--json"]).stdout)
+    assert ([c["cell"] for c in doc["cells"]], doc["up_to_date"]) == (["b"], ["a"])
+    doc = json.loads(runner.invoke(app, ["run", str(f), "-s", "b", "--json", "--fresh"]).stdout)
+    assert ([c["cell"] for c in doc["cells"]], doc["up_to_date"]) == (["a", "b"], [])
