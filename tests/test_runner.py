@@ -994,3 +994,20 @@ def test_a_third_party_engine_runs_each_statement_split_in_its_dialect(
     [result] = run_project(project)
     assert result.ok, result.error
     assert tsql_engine == ["SELECT 1 AS [a;b]", "SELECT 2 AS x"]
+
+
+@pytest.fixture
+def session():
+    live = RunSession()
+    yield live
+    live.close()
+
+
+def test_an_exact_rerun_doesnt_read_a_temp_from_before_its_cell_last_ran(session, tmp_path) -> None:
+    reads = "-- @cell a\nSELECT 1 AS x\n-- @cell b\nSELECT x FROM {{ ref('a') }}\n"
+    apart = "-- @cell a\nSELECT 2 AS x\n-- @cell b\nSELECT 0 AS x\n"
+    again = reads.replace("SELECT 1", "SELECT 2")
+    for text in (reads, apart):
+        run_project(compile_text(text, root=tmp_path), session=session)
+    run_project(compile_text(again, root=tmp_path), select=["b"], closure=False, session=session)
+    assert pl.read_parquet(tmp_path / "data" / "b.parquet")["x"].to_list() == [2]
