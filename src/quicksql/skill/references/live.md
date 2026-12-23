@@ -52,13 +52,14 @@ from before your save. The outcome's `state`:
 ## Running cells
 
 ```
-quicksql live run NOTEBOOK -s CELL [-s CELL…] [--wait] [--json] [--cancel]
+quicksql live run NOTEBOOK -s CELL [-s CELL…] [--fresh] [--wait] [--json] [--cancel]
 quicksql live run NOTEBOOK --all [--wait] [--json]
 quicksql live cancel NOTEBOOK
 ```
 
-- `-s CELL` runs the cell and its upstreams, as `r` does. `--all` runs every cell and arms
-  reruns, as `R` does.
+- `-s CELL` runs the cell and its upstreams that are out of date, as `r` does. `--fresh`
+  runs every upstream, as `ctrl+r` does: use it when source files or remote tables changed.
+  `--all` runs every cell and arms reruns, as `R` does.
 - `--wait --json` blocks until it ends and prints the same document as `quicksql run
   --json` (plus `run_id`). Exit 1 if a cell failed; 5 if the person started another run
   that replaced yours (`"status": "replaced"`).
@@ -164,7 +165,7 @@ to catch up between turns. The kinds:
 |---|---|---|
 | `compiled` | `hash`, `cells`, `changed` | the TUI compiled a save |
 | `compile_failed` | `hash`, `errors` | a save didn't compile |
-| `run_started` | `run_id`, `hash`, `cells` (everything that will run) | a run began |
+| `run_started` | `run_id`, `hash`, `cells` (everything that will run), `up_to_date` (upstreams left out) | a run began |
 | `cell_started` | `run_id`, `cell`, `detail` (engine → sink) | a cell began |
 | `cell_step` | `run_id`, `cell`, `detail` | a step within a cell (preparing, executing, landing) |
 | `cell_finished` | `run_id`, `cell`, `result` | a cell ended: ok, failed or skipped |

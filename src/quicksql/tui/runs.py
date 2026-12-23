@@ -98,11 +98,13 @@ class RunController:
         closure: bool,
         path: Path,
         project: Project | None = None,
+        fresh: bool = False,
     ) -> int:
         """Bump the run generation (on the UI thread), cancel the run under way
         and hand off to a thread worker, which starts once that run has
         stopped. A save passes the project it just compiled, so the run
-        doesn't compile it again. Returns the run's generation, its id."""
+        doesn't compile it again. ``fresh`` runs every upstream of ``select``,
+        up to date or not. Returns the run's generation, its id."""
         self.gen += 1
         self._cancel.set()
         self._cancel = threading.Event()
@@ -110,7 +112,7 @@ class RunController:
         # bound now: a notebook switch before the thread starts must not
         # redirect this run to the new notebook or its session
         work = partial(
-            self._run, select, closure, self.gen, path, self.session, project, self._cancel
+            self._run, select, closure, self.gen, path, self.session, project, self._cancel, fresh
         )
         # not `exclusive`: Textual would only flag the old thread cancelled,
         # and the run lock already keeps the runs apart
@@ -126,6 +128,7 @@ class RunController:
         session: RunSession,
         project: Project | None,
         cancel: threading.Event,
+        fresh: bool,
     ) -> None:
         call = self.app.call_from_thread
         with self._session_in_use(session), self._run_lock:
@@ -150,6 +153,7 @@ class RunController:
                     session=session,
                     on_event=lambda e: call(self.on_event, gen, e),
                     cancel=cancel.is_set,
+                    fresh=fresh,
                 )
             except Exception:  # never leave cells stuck at "…" on a runner crash
                 call(self.app.log_line, f"run failed:\n{traceback.format_exc()}")

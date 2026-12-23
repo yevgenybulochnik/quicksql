@@ -796,14 +796,17 @@ def live_autorun(
 @live_app.command("run")
 def live_run(
     file: Path = FILE_ARG,
-    select: Optional[list[str]] = typer.Option(None, "--select", "-s", help="Run these (+ upstreams)"),
+    select: Optional[list[str]] = typer.Option(
+        None, "--select", "-s", help="Run these (+ upstreams that are out of date)"
+    ),
+    fresh: bool = FRESH_OPT,
     all_: bool = typer.Option(False, "--all", help="Run every cell, and arm (the R key)"),
     cancel: bool = typer.Option(False, "--cancel", help="Replace a run under way instead of refusing"),
     wait: bool = typer.Option(False, "--wait", help="Wait for the run and print its results"),
     timeout: float = typer.Option(600, "--timeout", help="With --wait: seconds to wait"),
     json_out: bool = JSON_OPT,
 ) -> None:
-    """Run cells in the TUI, as r and R do.
+    """Run cells in the TUI, as r and R do (with --fresh, as ctrl+r does).
 
     Refused (exit 5) while a run is under way, unless --cancel. With --wait, the same document as
     `quicksql run --json`, and exit 1 if a cell failed."""
@@ -813,7 +816,7 @@ def live_run(
 
     def go(client: LiveClient) -> Any:
         params = {"all": True} if all_ else {"cells": list(select)}
-        run_id = client.call("run", cancel=cancel, **params)["run_id"]
+        run_id = client.call("run", cancel=cancel, fresh=fresh, **params)["run_id"]
         if not wait:
             return {"run_id": run_id}
         return client.call("run.wait", run_id=run_id, timeout=timeout)
@@ -828,7 +831,7 @@ def live_run(
         doc = {
             "file": str(file), "run_id": got["run_id"], "status": status, "summary": counts,
             "elapsed": round(time.perf_counter() - started, 4), "errors": [],
-            "cells": got["cells"],
+            "cells": got["cells"], "up_to_date": got.get("up_to_date", []),
         }
         typer.echo(json.dumps(doc, default=str))
     else:

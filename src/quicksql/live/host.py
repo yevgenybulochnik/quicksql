@@ -54,9 +54,10 @@ if TYPE_CHECKING:
 class Driver(Protocol):
     """What the host asks of whoever shows the notebook (the TUI)."""
 
-    def start_run(self, select: Optional[list[str]], closure: bool) -> int:
-        """Start a run, replacing any under way; returns its run id. The
-        driver reports it back through ``run_requested`` before returning."""
+    def start_run(self, select: Optional[list[str]], closure: bool, fresh: bool) -> int:
+        """Start a run, replacing any under way; returns its run id. ``fresh``
+        runs every upstream, up to date or not. The driver reports it back
+        through ``run_requested`` before returning."""
 
     def cancel_run(self) -> None:
         """Stop the run under way after its current cell."""
@@ -322,7 +323,9 @@ class LiveHost:
             if older["state"] in ACTIVE:
                 older["replaced"] = True
         self.latest_run = run
-        self.runs[run] = {"state": "pending", "hash": h, "results": [], "replaced": False}
+        self.runs[run] = {
+            "state": "pending", "hash": h, "results": [], "replaced": False, "up_to_date": [],
+        }
         while len(self.runs) > RUN_RECORDS:
             self.runs.pop(min(self.runs))
         if self._awaiting is not None and self._awaiting[0] == h:
@@ -342,6 +345,7 @@ class LiveHost:
         if record is not None:
             if event.kind == "run_started":
                 record["state"] = "running"
+                record["up_to_date"] = list(event.up_to_date or ())
             elif event.kind == "cell_finished" and event.result is not None:
                 record["results"].append(event.result)
         if current:
@@ -723,7 +727,7 @@ class LiveHost:
     # ---------- what an agent asks for ----------
 
     def request_run(
-        self, cells: Optional[list[str]], all_: bool, cancel: bool
+        self, cells: Optional[list[str]], all_: bool, cancel: bool, fresh: bool = False
     ) -> dict[str, Any]:
         self._need_project()
         if not all_:
@@ -738,8 +742,9 @@ class LiveHost:
             )
         if all_:
             self.set_armed(True, by="agent")  # like R
-        self.driver.log_line(f"agent: run {'all' if all_ else ', '.join(cells)}")
-        run = self.driver.start_run(None if all_ else list(cells), True)
+        what = "all" if all_ else ", ".join(cells) + (" and every upstream" if fresh else "")
+        self.driver.log_line(f"agent: run {what}")
+        run = self.driver.start_run(None if all_ else list(cells), True, fresh)
         return {"run_id": run}
 
     def cancel(self) -> dict[str, Any]:
@@ -760,6 +765,7 @@ class LiveHost:
             "hash": record["hash"],
             "summary": _summary(record["results"]),
             "cells": [self.result_dict(r) for r in record["results"]],
+            "up_to_date": record["up_to_date"],
         }
 
     def focus(self, cell: str, tab: Optional[str]) -> dict[str, Any]:
